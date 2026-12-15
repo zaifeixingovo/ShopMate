@@ -1,0 +1,17 @@
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.cache/
+*.py[cod]
+*.db
+*.sqlite
+*.sqlite3
+frontend/node_modules/
+frontend/dist/
+frontend/tsconfig.tsbuildinfo
+src/*.egg-info/
+.coverage
