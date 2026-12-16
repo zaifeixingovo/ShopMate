@@ -9,7 +9,7 @@ export type Source = {
 
 export type SupportMessage = {
   id: number;
-  role: "user" | "assistant";
+  role: "user" | "assistant" | "agent";
   content: string;
   intent: string | null;
   sources: Source[];
@@ -72,6 +72,11 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  agentReply: (id: string, content: string) =>
+    request<SupportMessage>("/api/sessions/" + id + "/agent-messages", {
+      method: "POST",
+      body: JSON.stringify({ content }),
+    }),
   config: () => request<ClientConfig>("/api/config"),
   sessions: (needsAttention?: boolean) => request<SupportSession[]>(`/api/sessions${needsAttention === undefined ? "" : `?needs_attention=${needsAttention}`}`),
   createSession: () => request<SupportSession>("/api/sessions", { method: "POST", body: JSON.stringify({}) }),

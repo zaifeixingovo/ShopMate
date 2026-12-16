@@ -7,6 +7,7 @@ ShopMate is a standalone e-commerce support-agent workbench. It combines a sourc
 - **Customer inbox:** create, search, reopen, and delete persisted conversations; stream assistant replies over Server-Sent Events (SSE).
 - **Evidence-backed FAQ:** retrieve enabled articles with a BM25 keyword ranker and a character n-gram TF-IDF ranker, fuse rankings with Reciprocal Rank Fusion (RRF), and show the source article behind a reply.
 - **Safe fallback:** when retrieval has no evidence for a low-risk question, decline to guess and ask for details without automatically handing the customer off. Greetings and product inquiries continue conversationally; product availability is not claimed because no live catalog is connected. Create a human-review item for explicit human requests, complaints, and urgent safety, security, or financial-risk cases.
+- **Human reply loop:** after a handoff, the staff workbench exposes a manual reply composer in that session. Replies are saved as human-agent messages and close the pending follow-up item; they are not silently added to the FAQ.
 - **Order tools:** look up seeded demo orders. If an order question arrives without an order number, ask for it and resume lookup when the customer replies. Refund questions show a policy/eligibility prompt; the demo agent never submits a refund or changes an order.
 - **Knowledge operations:** add, edit, enable/disable, and delete articles.
 - **Human-review flywheel:** write an approved answer to the knowledge base and close its review item in one API action.
@@ -26,6 +27,7 @@ React + TypeScript UI
                                │     ├── order query / refund-policy tool
                                │     ├── greeting / product inquiry → conversational clarification
                                │     └── explicit human request / complaint / high-risk issue → handoff
+                               ├── manual agent reply → conversation history + close handoff ticket
                                └── SQLAlchemy ── SQLite or PostgreSQL
 ```
 

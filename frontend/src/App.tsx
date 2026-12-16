@@ -39,7 +39,9 @@ function App() {
   const [questions, setQuestions] = useState<ReviewQuestion[]>([]);
   const [orders, setOrders] = useState<DemoOrder[]>([]);
   const [input, setInput] = useState("");
+  const [agentReply, setAgentReply] = useState("");
   const [busy, setBusy] = useState(false);
+  const [agentReplyBusy, setAgentReplyBusy] = useState(false);
   const [sessionFilter, setSessionFilter] = useState<"all" | "attention">("all");
   const [streamStatus, setStreamStatus] = useState("Agent 正在处理");
   const [error, setError] = useState("");
@@ -154,6 +156,37 @@ function App() {
     }
   }
 
+  const lastHandoffIndex = messages.reduce(
+    (last, message, index) =>
+      message.role === "assistant" && message.metadata_json?.handoff ? index : last,
+    -1,
+  );
+  const lastAgentReplyIndex = messages.reduce(
+    (last, message, index) => message.role === "agent" ? index : last,
+    -1,
+  );
+  const awaitingHumanReply = lastHandoffIndex > lastAgentReplyIndex;
+
+  async function sendAgentReply(event: FormEvent) {
+    event.preventDefault();
+    const content = agentReply.trim();
+    if (!content || !activeSession || !awaitingHumanReply || agentReplyBusy) return;
+    setAgentReplyBusy(true);
+    setError("");
+    try {
+      const saved = await api.agentReply(activeSession, content);
+      setMessages((current) => [...current, saved]);
+      setAgentReply("");
+      const [nextSessions, nextQuestions] = await Promise.all([api.sessions(), api.reviewQuestions()]);
+      setSessions(nextSessions);
+      setQuestions(nextQuestions);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "人工回复发送失败");
+    } finally {
+      setAgentReplyBusy(false);
+    }
+  }
+
   const visibleSessions = useMemo(() => {
     const normalized = search.trim().toLowerCase();
     return sessions.filter((item) =>
@@ -235,9 +268,14 @@ function App() {
                 ))}
                 {busy && messages[messages.length - 1]?.role === "assistant" && !messages[messages.length - 1]?.content && <div className="typing-state"><LoaderCircle size={15} className="spin" /><span>{streamStatus}</span></div>}
               </div>
+              {awaitingHumanReply && <form className="agent-reply-composer" onSubmit={(event) => void sendAgentReply(event)}>
+                <div className="agent-reply-heading"><strong><UserRound size={14} /> 人工客服回复</strong><span>发送后会保存到会话并关闭本次待跟进</span></div>
+                <textarea value={agentReply} onChange={(event) => setAgentReply(event.target.value)} placeholder="输入人工核实后的回复内容…" rows={2} maxLength={2000} />
+                <div className="composer-footer"><span><ShieldCheck size={14} /> 发送后顾客可在本会话中看到</span><button className="send-button" type="submit" disabled={agentReplyBusy || !agentReply.trim()}>{agentReplyBusy ? <LoaderCircle size={15} className="spin" /> : <Send size={15} />}<span>{agentReplyBusy ? "发送中" : "发送人工回复"}</span></button></div>
+              </form>}
               <form className="composer" onSubmit={(event) => void sendMessage(event)}>
-                <textarea value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }} placeholder="输入顾客问题，Enter 发送，Shift + Enter 换行" rows={2} maxLength={2000} />
-                <div className="composer-footer"><span><CircleHelp size={14} /> 回复需以知识库或订单工具返回信息为依据</span><button className="send-button" type="submit" disabled={busy || !input.trim()}><Send size={16} /><span>发送</span></button></div>
+                <textarea value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }} placeholder="模拟顾客发送消息，Enter 发送，Shift + Enter 换行" rows={2} maxLength={2000} />
+                <div className="composer-footer"><span><CircleHelp size={14} /> 演示输入：模拟顾客发送消息以测试接待流程</span><button className="send-button" type="submit" disabled={busy || !input.trim()}><Send size={16} /><span>发送顾客消息</span></button></div>
               </form>
             </section>
 
@@ -268,11 +306,12 @@ function App() {
 
 function MessageRow({ message, onSelectSource }: { message: SupportMessage; onSelectSource: (source: Source) => void }) {
   const isAssistant = message.role === "assistant";
+  const isAgent = message.role === "agent";
   return (
-    <article className={`message-row ${isAssistant ? "assistant" : "customer"}`}>
-      <span className={`message-avatar ${isAssistant ? "bot" : "person"}`}>{isAssistant ? <Bot size={17} /> : <UserRound size={16} />}</span>
+    <article className={"message-row " + (isAssistant ? "assistant" : isAgent ? "agent" : "customer")}>
+      <span className={"message-avatar " + (isAssistant ? "bot" : isAgent ? "agent-avatar" : "person")}>{isAssistant ? <Bot size={17} /> : <UserRound size={16} />}</span>
       <div className="message-body">
-        <div className="message-meta"><strong>{isAssistant ? "ShopMate 助手" : "顾客"}</strong><time>{formatTime(message.created_at)}</time>{message.metadata_json?.handoff && <span className="handoff-tag"><ArrowDownLeft size={12} />已转人工</span>}</div>
+        <div className="message-meta"><strong>{isAssistant ? "ShopMate 助手" : isAgent ? "人工客服" : "顾客"}</strong><time>{formatTime(message.created_at)}</time>{message.metadata_json?.handoff && <span className="handoff-tag"><ArrowDownLeft size={12} />已转人工</span>}</div>
         <p className="message-content">{message.content}</p>
         {message.sources?.length > 0 && <div className="citation-list"><span><BookOpen size={13} /> 参考依据</span>{message.sources.map((source) => <button key={source.id} onClick={() => onSelectSource(source)}><FilePlus2 size={13} />{source.title}<ExternalLink size={12} /></button>)}</div>}
         {message.metadata_json?.handoff_reason && <div className="handoff-reason"><AlertTriangle size={13} />{message.metadata_json.handoff_reason}</div>}

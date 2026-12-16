@@ -169,6 +169,59 @@ def test_api_stream_saves_messages_citations_and_handoff_ticket(client):
     assert len(client.get("/api/review-questions").json()) >= 1
 
 
+def test_agent_can_reply_to_handoff_and_close_the_waiting_item(client):
+    conversation = client.post("/api/sessions", json={"customer_id": "demo-customer"}).json()
+    client.post(
+        f"/api/sessions/{conversation['id']}/messages/stream",
+        json={"content": "我要投诉，这个问题一直没人处理"},
+    )
+    review = next(
+        item
+        for item in client.get("/api/review-questions").json()
+        if item["session_id"] == conversation["id"]
+    )
+    knowledge_count = len(client.get("/api/knowledge").json())
+
+    response = client.post(
+        f"/api/sessions/{conversation['id']}/agent-messages",
+        json={"content": "您好，我已核对您的反馈，会为您跟进处理。"},
+    )
+    assert response.status_code == 201
+    assert response.json()["role"] == "agent"
+    assert response.json()["content"] == "您好，我已核对您的反馈，会为您跟进处理。"
+
+    messages = client.get(f"/api/sessions/{conversation['id']}/messages").json()
+    assert [item["role"] for item in messages][-1] == "agent"
+    assert messages[-1]["metadata_json"]["human_agent"]
+    assert len(client.get("/api/knowledge").json()) == knowledge_count
+    assert not any(
+        item["id"] == review["id"] for item in client.get("/api/review-questions").json()
+    )
+    answered = next(
+        item
+        for item in client.get("/api/review-questions?include_resolved=true").json()
+        if item["id"] == review["id"]
+    )
+    assert answered["status"] == "answered"
+    sessions = client.get("/api/sessions").json()
+    assert not next(item for item in sessions if item["id"] == conversation["id"])["needs_attention"]
+
+    repeated = client.post(
+        f"/api/sessions/{conversation['id']}/agent-messages",
+        json={"content": "重复发送不应成功。"},
+    )
+    assert repeated.status_code == 409
+
+
+def test_agent_reply_requires_an_existing_handoff(client):
+    conversation = client.post("/api/sessions", json={"customer_id": "demo-customer"}).json()
+    response = client.post(
+        f"/api/sessions/{conversation['id']}/agent-messages",
+        json={"content": "这是没有转接时的人工回复。"},
+    )
+    assert response.status_code == 409
+
+
 def test_review_resolution_adds_knowledge_and_closes_item(client):
     conversation = client.post("/api/sessions", json={"customer_id": "demo-customer"}).json()
     client.post(

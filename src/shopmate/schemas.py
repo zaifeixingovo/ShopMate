@@ -23,6 +23,10 @@ class MessageCreate(BaseModel):
     content: str = Field(min_length=1, max_length=2000)
 
 
+class AgentMessageCreate(BaseModel):
+    content: str = Field(min_length=1, max_length=2000)
+
+
 class MessageRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

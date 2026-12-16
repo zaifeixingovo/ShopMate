@@ -19,6 +19,7 @@ from .config import cors_origins, model_config
 from .database import SessionLocal, engine, get_session
 from .models import ChatMessage, KnowledgeEntry, ReviewQuestion, SupportSession
 from .schemas import (
+    AgentMessageCreate,
     KnowledgeCreate,
     KnowledgeRead,
     MessageCreate,
@@ -152,6 +153,73 @@ def list_messages(session_id: str, session: Session = Depends(get_session)) -> l
             select(ChatMessage).where(ChatMessage.session_id == session_id).order_by(ChatMessage.id)
         )
     )
+
+
+@app.post(
+    "/api/sessions/{session_id}/agent-messages",
+    response_model=MessageRead,
+    status_code=status.HTTP_201_CREATED,
+)
+def send_agent_message(
+    session_id: str,
+    payload: AgentMessageCreate,
+    session: Session = Depends(get_session),
+) -> ChatMessage:
+    conversation = session.get(SupportSession, session_id)
+    if not conversation:
+        raise HTTPException(status_code=404, detail="会话不存在")
+
+    content = payload.content.strip()
+    if not content:
+        raise HTTPException(status_code=422, detail="人工回复不能为空")
+
+    messages = list(
+        session.scalars(
+            select(ChatMessage)
+            .where(ChatMessage.session_id == session_id)
+            .order_by(ChatMessage.id)
+        )
+    )
+    handoff_indices = [
+        index
+        for index, message in enumerate(messages)
+        if message.role == "assistant" and message.metadata_json.get("handoff")
+    ]
+    last_handoff_index = handoff_indices[-1] if handoff_indices else -1
+    last_agent_index = next(
+        (index for index in range(len(messages) - 1, -1, -1) if messages[index].role == "agent"),
+        -1,
+    )
+    if last_handoff_index < 0 or last_agent_index > last_handoff_index:
+        raise HTTPException(status_code=409, detail="当前会话没有等待人工回复的转接")
+
+    handoff_message = messages[last_handoff_index]
+    reply = ChatMessage(
+        session_id=session_id,
+        role="agent",
+        content=content,
+        intent="human_reply",
+        sources=[],
+        metadata_json={
+            "human_agent": True,
+            "responds_to_handoff_message_id": handoff_message.id,
+        },
+    )
+    session.add(reply)
+
+    review_question = session.scalars(
+        select(ReviewQuestion)
+        .where(ReviewQuestion.session_id == session_id, ReviewQuestion.status == "open")
+        .order_by(desc(ReviewQuestion.created_at))
+    ).first()
+    if review_question:
+        review_question.status = "answered"
+        review_question.resolution = content
+
+    conversation.updated_at = datetime.now(timezone.utc)
+    session.commit()
+    session.refresh(reply)
+    return reply
 
 
 def _sse(event: str, data: dict) -> str:
