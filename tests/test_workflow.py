@@ -22,12 +22,55 @@ def test_express_shipping_fee_question_is_not_routed_to_order_tracking(client):
     assert "99 元" in result["answer"]
 
 
-def test_unknown_topic_hands_off_when_no_evidence(client):
+def test_unknown_low_risk_question_asks_for_clarification_without_handoff(client):
     with SessionLocal() as session:
         result = execute_support_turn(session, "我的宠物能登机吗？", [])
-    assert result["handoff"]
+    assert not result["handoff"]
     assert result["sources"] == []
-    assert "转给人工" in result["answer"]
+    assert "补充" in result["answer"]
+
+
+def test_greeting_and_identity_do_not_create_handoff(client):
+    with SessionLocal() as session:
+        greeting = execute_support_turn(session, "你好", [])
+        identity = execute_support_turn(session, "你是谁？", [])
+    assert greeting["intent"] == "small_talk"
+    assert not greeting["handoff"]
+    assert "ShopMate" in greeting["answer"]
+    assert identity["intent"] == "small_talk"
+    assert not identity["handoff"]
+    assert "智能客服助手" in identity["answer"]
+
+
+def test_product_request_clarifies_instead_of_handing_off(client):
+    with SessionLocal() as session:
+        result = execute_support_turn(session, "我想买一个手机", [])
+    assert result["intent"] == "product_inquiry"
+    assert not result["handoff"]
+    assert "预算" in result["answer"]
+    assert "商品目录" in result["answer"]
+
+
+def test_explicit_human_request_and_high_risk_issue_are_handed_off(client):
+    with SessionLocal() as session:
+        human = execute_support_turn(session, "我要找人工客服", [])
+        safety = execute_support_turn(session, "充电器正在冒烟，有安全危险", [])
+    assert human["intent"] == "complaint"
+    assert human["handoff"]
+    assert safety["intent"] == "complaint"
+    assert safety["handoff"]
+
+
+def test_negated_risk_words_do_not_trigger_automatic_handoff(client):
+    with SessionLocal() as session:
+        result = execute_support_turn(session, "充电器没有冒烟，也没有漏电", [])
+    assert not result["handoff"]
+
+
+def test_asking_for_customer_service_contact_is_not_itself_a_handoff(client):
+    with SessionLocal() as session:
+        result = execute_support_turn(session, "客服电话是多少？", [])
+    assert not result["handoff"]
 
 
 def test_order_flow_asks_for_id_and_resumes_after_customer_reply(client):
@@ -62,8 +105,9 @@ def test_order_tool_does_not_cross_demo_customer_boundary(client):
     initialize_database()
     with SessionLocal() as session:
         result = execute_support_turn(session, "查下订单 OD-240801 的物流", [], customer_id="other-customer")
-    assert result["handoff"]
+    assert not result["handoff"]
     assert "没有查到" in result["answer"]
+    assert "核对订单号" in result["answer"]
 
 
 def test_refund_follow_up_keeps_pending_intent_after_order_id_clarification(client):
@@ -114,7 +158,7 @@ def test_api_stream_saves_messages_citations_and_handoff_ticket(client):
     session = client.post("/api/sessions", json={"customer_id": "demo-customer"}).json()
     response = client.post(
         f"/api/sessions/{session['id']}/messages/stream",
-        json={"content": "这个星球离太阳多远？"},
+        json={"content": "我要投诉，这个问题一直没人处理"},
     )
     assert response.status_code == 200
     assert "event: delta" in response.text
@@ -129,7 +173,7 @@ def test_review_resolution_adds_knowledge_and_closes_item(client):
     conversation = client.post("/api/sessions", json={"customer_id": "demo-customer"}).json()
     client.post(
         f"/api/sessions/{conversation['id']}/messages/stream",
-        json={"content": "月球基地怎么租船？"},
+        json={"content": "我要投诉，月球基地租船的问题一直没人处理"},
     )
     open_questions = client.get("/api/review-questions").json()
     question = next(item for item in open_questions if item["session_id"] == conversation["id"])
@@ -164,3 +208,16 @@ def test_deleting_session_removes_messages_and_review_items(client):
     assert response.status_code == 204
     assert client.get(f"/api/sessions/{conversation['id']}/messages").status_code == 404
     assert not any(item["session_id"] == conversation["id"] for item in client.get("/api/review-questions").json())
+
+
+def test_unknown_low_risk_question_does_not_create_review_ticket(client):
+    conversation = client.post("/api/sessions", json={"customer_id": "demo-customer"}).json()
+    client.post(
+        f"/api/sessions/{conversation['id']}/messages/stream",
+        json={"content": "我的宠物能登机吗？"},
+    )
+    messages = client.get(f"/api/sessions/{conversation['id']}/messages").json()
+    assert not messages[-1]["metadata_json"]["handoff"]
+    assert not any(item["session_id"] == conversation["id"] for item in client.get("/api/review-questions").json())
+    sessions = client.get("/api/sessions").json()
+    assert not next(item for item in sessions if item["id"] == conversation["id"])["needs_attention"]

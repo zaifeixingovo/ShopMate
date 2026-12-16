@@ -4,10 +4,10 @@
 
 **ShopMate 电商智能客服 Agent｜个人项目**
 
-独立实现电商智能客服工作台，覆盖多轮接待、物流查询、售后规则问答和人工复核；证据不足时拒答，并将审核答案写回知识库。
+独立实现电商智能客服工作台，覆盖多轮接待、物流查询、售后规则问答和人工复核；低风险证据不足时先澄清，仅对明确人工请求、投诉或安全/资金等高风险事项转接。
 
 - **Agent 与业务规则：** 使用 LangGraph 按意图分流至知识问答、订单查询、退款资格提示或人工转接；订单号缺失时保存待补充意图，收到订单号后续跑，并校验顾客 ID 后查询演示订单。
-- **混合检索与安全兜底：** 实现 BM25 关键词与字符 n-gram TF-IDF 双路召回，以 RRF 融合并按查询覆盖度筛选；回答附知识来源。证据不足时拒答、创建人工复核项，避免无关内容进入答复。
+- **混合检索与安全兜底：** 实现 BM25 关键词与字符 n-gram TF-IDF 双路召回，以 RRF 融合并按查询覆盖度筛选；回答附知识来源。低风险无命中时请求补充信息，不自动创建人工工单；明确人工请求、投诉和高风险问题进入复核。
 - **应用与数据闭环：** FastAPI 通过 SSE 推送回答，React/TypeScript 实现会话、知识库和问题池工作台；SQLAlchemy/Alembic 管理持久化，人工审核后将答复写入知识库。支持 SQLite 本地运行与 PostgreSQL Docker Compose 部署。
 
 **技术栈：** Python、FastAPI、LangChain、LangGraph、React、TypeScript、BM25、TF-IDF、RRF、SQLAlchemy、Alembic、SQLite/PostgreSQL、Docker Compose。

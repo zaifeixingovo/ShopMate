@@ -6,7 +6,7 @@ ShopMate is a standalone e-commerce support-agent workbench. It combines a sourc
 
 - **Customer inbox:** create, search, reopen, and delete persisted conversations; stream assistant replies over Server-Sent Events (SSE).
 - **Evidence-backed FAQ:** retrieve enabled articles with a BM25 keyword ranker and a character n-gram TF-IDF ranker, fuse rankings with Reciprocal Rank Fusion (RRF), and show the source article behind a reply.
-- **Safe fallback:** when retrieval has no evidence, decline to guess, create a human-review item, and tell the customer that the question was handed off.
+- **Safe fallback:** when retrieval has no evidence for a low-risk question, decline to guess and ask for details without automatically handing the customer off. Greetings and product inquiries continue conversationally; product availability is not claimed because no live catalog is connected. Create a human-review item for explicit human requests, complaints, and urgent safety, security, or financial-risk cases.
 - **Order tools:** look up seeded demo orders. If an order question arrives without an order number, ask for it and resume lookup when the customer replies. Refund questions show a policy/eligibility prompt; the demo agent never submits a refund or changes an order.
 - **Knowledge operations:** add, edit, enable/disable, and delete articles.
 - **Human-review flywheel:** write an approved answer to the knowledge base and close its review item in one API action.
@@ -24,7 +24,8 @@ React + TypeScript UI
                                ├── LangGraph: understand → route
                                │     ├── knowledge → BM25 + char n-gram → RRF → grounded answer
                                │     ├── order query / refund-policy tool
-                               │     └── complaint / low-evidence handoff
+                               │     ├── greeting / product inquiry → conversational clarification
+                               │     └── explicit human request / complaint / high-risk issue → handoff
                                └── SQLAlchemy ── SQLite or PostgreSQL
 ```
 
@@ -72,7 +73,7 @@ Open <http://localhost:8080>. Postgres data is persisted in a named volume. Set 
 
 1. Ask **“邮费是多少？”**. The assistant retrieves the shipping article and returns its citation.
 2. Ask **“帮我查下物流”**, then send **“240802”** when prompted. The assistant looks up the seeded demo order and tracking number.
-3. Ask an unrelated unsupported question. The assistant refuses to invent an answer and creates a review item.
+3. Greet the assistant or ask about an unsupported low-risk topic. It responds normally or asks for details without creating a review item. Explicit human requests, complaints, and urgent safety/security/financial risks enter the review queue.
 4. Open **待补充问题**, enter a reviewed answer, and save it to the knowledge base. The source becomes available to subsequent queries.
 
 Seeded IDs such as `OD-240801` are synthetic demo records. They are not connected to a live shop, payment provider, carrier, or customer account.
@@ -93,7 +94,7 @@ cd frontend
 npm run build
 ```
 
-The tests cover Chinese tokenization, hybrid ranking, disabled knowledge filtering, no-evidence fallback, cited answers, clarification/resume for order lookup, SSE persistence, review creation, and knowledge-base write-back.
+The tests cover Chinese tokenization, hybrid ranking, disabled knowledge filtering, low-risk clarification without handoff, greeting and product inquiries, explicit/high-risk escalation, cited answers, clarification/resume for order lookup, SSE persistence, review creation, and knowledge-base write-back.
 
 ## Deliberate scope and current limits
 
