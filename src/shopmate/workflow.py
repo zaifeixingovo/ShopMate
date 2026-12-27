@@ -151,20 +151,6 @@ def _configured_model() -> ChatOpenAI | None:
     )
 
 
-def _langfuse_callback():
-    import os
-
-    if not os.getenv("LANGFUSE_PUBLIC_KEY", "").strip() or not os.getenv("LANGFUSE_SECRET_KEY", "").strip():
-        return None
-    try:
-        from langfuse.langchain import CallbackHandler
-
-        return CallbackHandler()
-    except Exception:
-        logger.warning("Langfuse callback is configured but unavailable", exc_info=True)
-        return None
-
-
 def _history_is_waiting_for_order(history: list[dict]) -> bool:
     return bool(history and history[-1].get("metadata_json", {}).get("awaiting_order_number"))
 
@@ -794,7 +780,6 @@ def execute_support_turn(
     history: list[dict],
     customer_id: str = "demo-customer",
     on_token: Callable[[str], None] | None = None,
-    trace_id: str | None = None,
 ) -> dict:
     emitted_token = False
 
@@ -805,17 +790,7 @@ def execute_support_turn(
             on_token(value)
 
     app = build_workflow(session, on_token=forward_token if on_token else None)
-    callbacks = []
-    callback = _langfuse_callback()
-    if callback is not None:
-        callbacks.append(callback)
-    result = app.invoke(
-        {"question": question, "history": history, "customer_id": customer_id},
-        config={
-            "callbacks": callbacks,
-            "metadata": {"trace_id": trace_id} if trace_id else {},
-        },
-    )
+    result = app.invoke({"question": question, "history": history, "customer_id": customer_id})
     response = {
         "intent": result.get("intent", "knowledge"),
         "answer": result["answer"],

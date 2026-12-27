@@ -10,9 +10,8 @@
 - **流程与意图分流：** 将问候、商品、订单查询/售后、店铺规则及人工跟进等九类细意图收敛到五条工作流出口；规则和状态机由 Workflow 控制，LLM 负责意图理解和有依据的答复。订单号缺失时保存待补充状态，收到补充后恢复查询；近期对话保留原文，较早消息压缩为上下文摘要。
 - **商品工具与证据兜底：** 建立包含 10 款服装、货号、价格和库存的模拟商品目录；商品问答以数据库记录为依据。知识检索无命中或目录无匹配时不猜测，自动创建人工跟进记录。
 - **混合 RAG 与应用闭环：** 对知识条目按语义边界分块并保留重叠，使用 Ollama 本地 BGE-M3 生成向量写入 Milvus Lite；融合 BM25、字符 n-gram TF-IDF 和向量召回，以 RRF 合并后执行置信度门槛，并支持可选 BGE 二阶段重排。证据不足时拒答并建人工跟进；人工审核可将标准答案写回知识库。
-- **可观测性：** 通过可选 Langfuse LangChain Callback 记录 LangGraph 调用链，并将应用 trace ID 与会话关联；未配置凭证时不发送外部遥测。
 
-**技术栈：** Python、FastAPI、LangChain、LangGraph、DeepSeek Flash（可配置）、Ollama、BGE-M3、Milvus Lite、BM25、TF-IDF、RRF、FastEmbed BGE-Reranker（可选）、Langfuse（可选）、React、TypeScript、SQLAlchemy、Alembic、SQLite/PostgreSQL、Docker Compose。
+**技术栈：** Python、FastAPI、LangChain、LangGraph、DeepSeek Flash（可配置）、Ollama、BGE-M3、Milvus Lite、BM25、TF-IDF、RRF、FastEmbed BGE-Reranker（可选）、React、TypeScript、SQLAlchemy、Alembic、SQLite/PostgreSQL、Docker Compose。
 
 ## 面试时的实现边界
 

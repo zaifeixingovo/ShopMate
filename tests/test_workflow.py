@@ -76,14 +76,6 @@ def test_fine_intent_expansion_adds_domain_terms_before_rag_retrieval():
     assert result["sources"]
 
 
-def test_langfuse_callback_is_only_enabled_with_both_keys(monkeypatch):
-    from shopmate.workflow import _langfuse_callback
-
-    monkeypatch.delenv("LANGFUSE_PUBLIC_KEY", raising=False)
-    monkeypatch.delenv("LANGFUSE_SECRET_KEY", raising=False)
-    assert _langfuse_callback() is None
-
-
 def test_context_management_keeps_recent_raw_turns_and_compacts_older_history():
     history = [
         {"role": "user", "content": f"Earlier question {index} with order OD-24080{index}."}

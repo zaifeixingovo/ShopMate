@@ -8,7 +8,7 @@ ShopMate is a standalone e-commerce support-agent workbench. It combines a sourc
 - **Evidence-backed RAG:** chunk enabled articles with overlap, embed them using local Ollama `bge-m3`, retrieve semantic neighbors from persistent Milvus Lite, and fuse vector, BM25, and character n-gram TF-IDF rankings with RRF. An optional FastEmbed `BAAI/bge-reranker-v2-m3-int8` cross-encoder reranks fused candidates when its local model is installed and enabled.
 - **Intent and evidence gates:** classify nine fine intents into five deterministic workflow exits (small talk, product, order, knowledge, human handoff). Before generation, apply lexical/vector confidence gates; insufficient evidence creates a human follow-up instead of a guessed answer.
 - **Conversation state:** keep the latest eight turns verbatim and compact up to 32 older turns into an extractive summary. Order lookup can pause for an order number and resume from the saved intent when the customer replies.
-- **Observability:** optionally attach Langfuse's LangChain callback to each LangGraph turn when credentials are configured; trace IDs are also kept in the local conversation record.
+- **Request tracing:** assign a local trace ID to each streamed turn and store it with the conversation record for debugging.
 - **Evidence-aware handoff:** when the knowledge base cannot support an answer, or a product cannot be found in the catalog, the assistant declines to guess and creates a human follow-up item. Explicit human requests, complaints, and urgent safety, security, or financial-risk cases use the same handoff path.
 - **Human reply loop:** after a handoff, the staff workbench exposes a manual reply composer in that session. Replies are saved as human-agent messages and close the pending follow-up item; they are not silently added to the FAQ.
 - **Demo store catalog:** seed 10 clothing items with SKU, price, description, and stock. Product questions use catalog records; unavailable items are reported as out of stock, and unknown products are handed off for verification. The API and UI make clear these records are simulated and are not connected to a real shop.
@@ -65,7 +65,7 @@ export RERANKER_ENABLED=true
 python scripts/pull_reranker.py
 ```
 
-The reranker is disabled by default and the workflow continues to use RRF/confidence ordering if it is off or cannot load. Langfuse tracing is separately opt-in via `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, and `LANGFUSE_BASE_URL`; install its optional package with `python -m pip install -e '.[observability]'` when you have those credentials.
+The reranker is disabled by default and the workflow continues to use RRF/confidence ordering if it is off or cannot load.
 
 The `shopmate` environment installs Python 3.11, Node.js 22, backend libraries, and frontend build tools from conda-forge; `nodefaults` avoids Conda's Anaconda default channels. It uses SQLite locally, so no database server is needed for development.
 
@@ -129,6 +129,6 @@ The tests cover Chinese tokenization, semantic plus lexical RRF ranking, disable
 - Semantic retrieval uses local BGE-M3 embeddings and Milvus Lite, fused with BM25 and character n-gram TF-IDF; a quantized BGE cross-encoder is an opt-in second-stage reranker. No measured Recall@K benchmark is claimed until an adjudicated dataset is evaluated.
 - Demo order lookup and refund guidance are read-only. There is no real refund execution, external order API, customer identity verification, or live human-agent transport.
 - When DeepSeek is configured, answer text streams from the model token-by-token through SSE while the worker persists the completed turn. Local mode streams its deterministic, source-grounded answer in short chunks.
-- Langfuse requires external credentials and is disabled otherwise. MCP integration, authentication/RBAC, rate limiting, and production secrets management remain future work.
+- MCP integration, authentication/RBAC, rate limiting, external observability, and production secrets management remain future work.
 - A RoBERTa classifier is not trained or enabled: prompt plus deterministic workflow routing is the baseline; fine-tuning should follow a labeled intent dataset and baseline evaluation rather than synthetic accuracy claims.
 - DeepSeek calls require a valid key, network access, and a model/account that supports the configured model. If the LLM call fails, knowledge answers fall back to the retrieved source text and rule-based routing remains available.

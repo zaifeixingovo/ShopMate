@@ -279,7 +279,6 @@ async def send_message(
                     history,
                     customer_id=customer_id,
                     on_token=lambda value: publish("delta", {"text": value}),
-                    trace_id=trace_id,
                 )
                 assistant_message = ChatMessage(
                     session_id=session_id,

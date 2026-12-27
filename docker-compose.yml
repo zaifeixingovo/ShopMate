@@ -52,9 +52,6 @@ services:
       MILVUS_LITE_PATH: /app/runtime/milvus/shopmate.db
       MILVUS_COLLECTION: ${MILVUS_COLLECTION:-shopmate_knowledge}
       RAG_MIN_SIMILARITY: ${RAG_MIN_SIMILARITY:-0.60}
-      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
-      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
-      LANGFUSE_BASE_URL: ${LANGFUSE_BASE_URL:-https://cloud.langfuse.com}
       RERANKER_ENABLED: ${RERANKER_ENABLED:-false}
       RERANKER_MODEL: ${RERANKER_MODEL:-BAAI/bge-reranker-v2-m3-int8}
       RERANKER_CACHE_DIR: /root/.cache/shopmate/fastembed

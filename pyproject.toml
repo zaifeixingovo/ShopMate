@@ -26,7 +26,6 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<9", "ruff>=0.6,<1"]
-observability = ["langfuse>=3,<4"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
