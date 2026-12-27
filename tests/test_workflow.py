@@ -1,10 +1,13 @@
 from unittest.mock import patch
 
+from langchain_core.messages import AIMessage
+
 from shopmate.database import SessionLocal
 from shopmate.seed import initialize_database
 from shopmate.workflow import (
     INTENT_TO_WORKFLOW,
     IntentResult,
+    _context_window,
     _manage_context,
     _retrieval_query,
     execute_support_turn,
@@ -91,6 +94,22 @@ def test_context_management_keeps_recent_raw_turns_and_compacts_older_history():
     assert "OD-240800" in managed[0]["content"]
     assert managed[-4:] == history[-4:]
     assert len(managed[0]["content"]) <= 430
+
+
+def test_context_window_keeps_summary_and_eight_latest_raw_messages():
+    history = [
+        {"role": "summary", "content": "较早对话摘要：顾客提过法式碎花连衣裙。"},
+        *[
+            {"role": "user", "content": f"Recent message {index}"}
+            for index in range(10)
+        ],
+    ]
+
+    context = _context_window(history)
+
+    assert context[0] == history[0]
+    assert context[1:] == history[-8:]
+    assert len(context) == 9
 
 
 def test_greeting_and_identity_do_not_create_handoff(client):
@@ -195,6 +214,62 @@ def test_llm_intent_router_receives_recent_conversation_turns(client):
     assert "OD-240802" in result["answer"]
     assert "宽松连帽卫衣" in result["answer"]
     assert any(getattr(message, "content", "") == history[0]["content"] for message in captured["messages"])
+
+
+def test_llm_intent_router_receives_compacted_older_summary(client):
+    captured = {}
+
+    class StructuredRouter:
+        def invoke(self, messages):
+            captured["messages"] = messages
+            return IntentResult(intent="knowledge", reason="一般店铺问题")
+
+    class FakeModel:
+        def with_structured_output(self, _schema):
+            return StructuredRouter()
+
+    history = [
+        {"role": "user", "content": f"Earlier customer detail {index}", "metadata_json": {}}
+        for index in range(12)
+    ]
+    with SessionLocal() as session, patch("shopmate.workflow._configured_model", return_value=FakeModel()):
+        execute_support_turn(session, "补充问一下这个怎么处理？", history)
+
+    contents = [getattr(message, "content", "") for message in captured["messages"]]
+    assert any("较早对话摘要" in content and "Earlier customer detail 0" in content for content in contents)
+    assert history[-1]["content"] in contents
+
+
+def test_product_follow_up_uses_summary_for_matching_and_llm_answer(client):
+    captured = {}
+
+    class StructuredRouter:
+        def invoke(self, _messages):
+            return IntentResult(intent="product_inquiry", reason="追问商品价格")
+
+    class FakeModel:
+        def with_structured_output(self, _schema):
+            return StructuredRouter()
+
+        def invoke(self, messages):
+            captured["messages"] = messages
+            return AIMessage(content="法式碎花连衣裙售价 ¥239。")
+
+    history = [
+        {"role": "user", "content": "我想看法式碎花连衣裙。", "metadata_json": {}},
+        *[
+            {"role": "user", "content": f"后续对话细节 {index}", "metadata_json": {}}
+            for index in range(11)
+        ],
+    ]
+    with SessionLocal() as session, patch("shopmate.workflow._configured_model", return_value=FakeModel()):
+        result = execute_support_turn(session, "这个多少钱？", history)
+
+    assert not result["handoff"]
+    assert "法式碎花连衣裙" in result["answer"]
+    prompt_text = "\n".join(getattr(message, "content", "") for message in captured["messages"])
+    assert "较早对话摘要" in prompt_text
+    assert "我想看法式碎花连衣裙" in prompt_text
 
 
 def test_explicit_human_request_and_high_risk_issue_are_handed_off(client):

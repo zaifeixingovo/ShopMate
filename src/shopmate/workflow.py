@@ -199,6 +199,13 @@ def _manage_context(history: list[dict], *, raw_turns: int = 8, summary_chars: i
     ]
 
 
+def _context_window(history: list[dict], *, raw_messages: int = 8) -> list[dict]:
+    """Keep the compressed older context alongside the latest raw messages."""
+    summary = next((item for item in history if item.get("role") == "summary"), None)
+    recent = [item for item in history if item.get("role") != "summary"][-raw_messages:]
+    return ([summary] if summary else []) + recent
+
+
 def _pending_intent(history: list[dict]) -> str:
     if not _history_is_waiting_for_order(history):
         return "order_status"
@@ -303,7 +310,7 @@ def _product_query_with_context(question: str, history: list[dict]) -> str:
         return question
     context = " ".join(
         str(item.get("content", ""))
-        for item in history[-8:]
+        for item in _context_window(history)
         if item.get("role") in {"user", "assistant", "agent", "summary"}
     )
     return f"{context} {question}" if context else question
@@ -392,7 +399,7 @@ def build_workflow(session: Session, on_token: Callable[[str], None] | None = No
                         else AIMessage(content=str(item.get("content", "")))
                         if item.get("role") in {"assistant", "agent"}
                         else HumanMessage(content=str(item.get("content", "")))
-                        for item in history[-8:]
+                        for item in _context_window(history)
                         if item.get("role") in {"user", "assistant", "agent", "summary"}
                         and item.get("content")
                     ]
@@ -485,7 +492,7 @@ def build_workflow(session: Session, on_token: Callable[[str], None] | None = No
         if model:
             context = "\n".join(
                 f"{item.get('role', 'user')}: {item.get('content', '')}"
-                for item in state.get("history", [])[-8:]
+                for item in _context_window(state.get("history", []))
                 if item.get("role") in {"user", "assistant", "agent", "summary"}
             )
             prompt = [
