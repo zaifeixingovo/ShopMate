@@ -74,9 +74,16 @@ class RetrievalHit:
     entry: KnowledgeEntry
     score: float
     confidence: float
+    rerank_score: float | None = None
 
 
-def hybrid_search(query: str, entries: list[KnowledgeEntry], limit: int = 4) -> list[RetrievalHit]:
+def hybrid_search(
+    query: str,
+    entries: list[KnowledgeEntry],
+    limit: int = 4,
+    semantic_ranking: list[tuple[int, float]] | None = None,
+    rerank_scores: dict[int, float] | None = None,
+) -> list[RetrievalHit]:
     active = [entry for entry in entries if entry.enabled]
     if not active:
         return []
@@ -84,7 +91,10 @@ def hybrid_search(query: str, entries: list[KnowledgeEntry], limit: int = 4) -> 
     lexical = _rank_bm25(query, documents)
     character = _rank_character_tfidf(query, documents)
     rrf: dict[int, float] = {}
-    for ranking in (lexical, character):
+    rankings = [lexical, character]
+    if semantic_ranking:
+        rankings.append([index for index, _ in semantic_ranking])
+    for ranking in rankings:
         for rank, index in enumerate(ranking, start=1):
             rrf[index] = rrf.get(index, 0.0) + 1.0 / (60 + rank)
     if not rrf:
@@ -92,17 +102,35 @@ def hybrid_search(query: str, entries: list[KnowledgeEntry], limit: int = 4) -> 
     ordered = sorted(rrf, key=rrf.get, reverse=True)[:limit]
     query_terms = set(tokenize(query))
     query_size = max(len(query_terms), 1)
-    rrf_scale = 2 / 61
+    rrf_scale = max(1, len(rankings)) / 61
+    semantic_scores = dict(semantic_ranking or [])
+    rerank_scores = rerank_scores or {}
     hits: list[RetrievalHit] = []
     for index in ordered:
         document_terms = set(tokenize(documents[index]))
         coverage = len(query_terms & document_terms) / query_size
-        if coverage < 0.2:
+        semantic_score = semantic_scores.get(index, 0.0)
+        if coverage < 0.2 and semantic_score < 0.48:
             continue
         confidence = min(1.0, 0.72 * coverage + 0.28 * min(1.0, rrf[index] / rrf_scale))
+        if index in semantic_scores:
+            confidence = max(confidence, max(0.0, min(1.0, semantic_score)))
         hits.append(
-            RetrievalHit(entry=active[index], score=rrf[index], confidence=confidence)
+            RetrievalHit(
+                entry=active[index],
+                score=rrf[index],
+                confidence=confidence,
+                rerank_score=rerank_scores.get(index),
+            )
         )
-    return [
-        hit for hit in hits if hit.score > 0
-    ]
+    reranked = [hit for hit in hits if hit.score > 0]
+    reranked.sort(
+        key=lambda hit: (
+            hit.rerank_score is not None,
+            hit.rerank_score if hit.rerank_score is not None else hit.confidence,
+            hit.confidence,
+            hit.score,
+        ),
+        reverse=True,
+    )
+    return reranked

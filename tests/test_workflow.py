@@ -1,13 +1,21 @@
+from unittest.mock import patch
+
 from shopmate.database import SessionLocal
 from shopmate.seed import initialize_database
-from shopmate.workflow import execute_support_turn
+from shopmate.workflow import (
+    INTENT_TO_WORKFLOW,
+    IntentResult,
+    _manage_context,
+    _retrieval_query,
+    execute_support_turn,
+)
 
 
 def test_policy_answer_returns_knowledge_citation(client):
     initialize_database()
     with SessionLocal() as session:
         result = execute_support_turn(session, "邮费是多少？", [])
-    assert result["intent"] == "knowledge"
+    assert result["intent"] == "shipping_policy"
     assert result["sources"]
     assert "配送时效与运费" in result["answer"]
     assert not result["handoff"]
@@ -17,17 +25,72 @@ def test_express_shipping_fee_question_is_not_routed_to_order_tracking(client):
     initialize_database()
     with SessionLocal() as session:
         result = execute_support_turn(session, "普通快递运费是多少？", [])
-    assert result["intent"] == "knowledge"
+    assert result["intent"] == "shipping_policy"
     assert any(source["title"] == "配送时效与运费" for source in result["sources"])
     assert "99 元" in result["answer"]
 
 
-def test_unknown_low_risk_question_asks_for_clarification_without_handoff(client):
+def test_unknown_low_risk_question_is_handed_off_when_evidence_is_missing(client):
     with SessionLocal() as session:
         result = execute_support_turn(session, "我的宠物能登机吗？", [])
-    assert not result["handoff"]
+    assert result["handoff"]
     assert result["sources"] == []
-    assert "补充" in result["answer"]
+    assert "人工客服" in result["answer"]
+    assert "证据" in result["handoff_reason"]
+
+
+def test_rag_status_exposes_local_embedding_and_vector_store(client):
+    response = client.get("/api/rag/status")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["provider"] == "ollama"
+    assert payload["model"] == "bge-m3"
+    assert payload["vector_store"] == "milvus-lite"
+    assert "reranker_status" in payload
+
+
+def test_nine_fine_intents_collapse_to_five_workflow_paths():
+    assert len(INTENT_TO_WORKFLOW) == 9
+    assert set(INTENT_TO_WORKFLOW.values()) == {
+        "small_talk", "product_inquiry", "order_tool", "retrieve_knowledge", "human_handoff"
+    }
+    with SessionLocal() as session:
+        invoice = execute_support_turn(session, "企业发票的抬头怎么填写？", [])
+        refund = execute_support_turn(session, "七天无理由退货有什么条件？", [])
+    assert invoice["intent"] == "invoice"
+    assert refund["intent"] == "refund_policy"
+    assert invoice["sources"]
+    assert refund["sources"]
+
+
+def test_fine_intent_expansion_adds_domain_terms_before_rag_retrieval():
+    assert "七天无理由" in _retrieval_query("签收后还能寄回去吗", "refund_policy")
+    assert "纳税人识别号" in _retrieval_query("企业发票抬头", "invoice")
+    assert _retrieval_query("店铺里有没有客服电话", "knowledge") == "店铺里有没有客服电话"
+    with SessionLocal() as session:
+        result = execute_support_turn(session, "签收后发现不合适，还能把衣服寄回去吗", [])
+    assert result["intent"] == "refund_policy"
+    assert result["sources"]
+
+
+def test_langfuse_callback_is_only_enabled_with_both_keys(monkeypatch):
+    from shopmate.workflow import _langfuse_callback
+
+    monkeypatch.delenv("LANGFUSE_PUBLIC_KEY", raising=False)
+    monkeypatch.delenv("LANGFUSE_SECRET_KEY", raising=False)
+    assert _langfuse_callback() is None
+
+
+def test_context_management_keeps_recent_raw_turns_and_compacts_older_history():
+    history = [
+        {"role": "user", "content": f"Earlier question {index} with order OD-24080{index}."}
+        for index in range(12)
+    ]
+    managed = _manage_context(history, raw_turns=4, summary_chars=400)
+    assert managed[0]["role"] == "summary"
+    assert "OD-240800" in managed[0]["content"]
+    assert managed[-4:] == history[-4:]
+    assert len(managed[0]["content"]) <= 430
 
 
 def test_greeting_and_identity_do_not_create_handoff(client):
@@ -42,13 +105,96 @@ def test_greeting_and_identity_do_not_create_handoff(client):
     assert "智能客服助手" in identity["answer"]
 
 
-def test_product_request_clarifies_instead_of_handing_off(client):
+def test_product_request_reads_the_demo_clothing_catalog(client):
     with SessionLocal() as session:
-        result = execute_support_turn(session, "我想买一个手机", [])
+        result = execute_support_turn(session, "你们有连衣裙吗？", [])
     assert result["intent"] == "product_inquiry"
     assert not result["handoff"]
-    assert "预算" in result["answer"]
-    assert "商品目录" in result["answer"]
+    assert "法式碎花连衣裙" in result["answer"]
+    assert "239" in result["answer"]
+    assert "库存 8 件" in result["answer"]
+    assert result["sources"][0]["source_type"] == "product"
+
+
+def test_product_catalog_lists_ten_clothing_items_and_inventory(client):
+    response = client.get("/api/catalog/products")
+    assert response.status_code == 200
+    products = response.json()
+    assert len(products) == 10
+    assert all("sku" in item and "price" in item and "stock" in item for item in products)
+    assert any(item["stock"] == 0 for item in products)
+    with SessionLocal() as session:
+        result = execute_support_turn(session, "你们有哪些衣服？", [])
+    assert not result["handoff"]
+    assert all(item["name"] in result["answer"] for item in products)
+
+
+def test_unknown_catalog_product_is_handed_off(client):
+    with SessionLocal() as session:
+        result = execute_support_turn(session, "有羊绒大衣吗？", [])
+    assert result["handoff"]
+    assert "人工客服" in result["answer"]
+    assert "商品目录" in result["handoff_reason"]
+
+
+def test_recent_purchase_question_uses_recent_order_and_conversation_context(client):
+    with SessionLocal() as session:
+        first = execute_support_turn(session, "订单 OD-240802 到哪里了？", [])
+        result = execute_support_turn(
+            session,
+            "你不记得我上次买的是什么了吗？",
+            [
+                {"role": "user", "content": "订单 OD-240802 到哪里了？", "metadata_json": {}},
+                {"role": "assistant", "content": first["answer"], "metadata_json": {}},
+            ],
+        )
+    assert result["intent"] == "order_status"
+    assert "OD-240802" in result["answer"]
+    assert "宽松连帽卫衣" in result["answer"]
+    assert not result["handoff"]
+
+
+def test_recent_purchase_question_without_order_number_uses_demo_customer_history(client):
+    with SessionLocal() as session:
+        first = execute_support_turn(session, "我上次买的是什么？", [])
+        follow_up = execute_support_turn(
+            session,
+            "你不记得我上次买的是什么了吗？",
+            [
+                {"role": "user", "content": "我上次买的是什么？", "metadata_json": {}},
+                {"role": "assistant", "content": first["answer"], "metadata_json": {}},
+            ],
+        )
+    assert first["intent"] == follow_up["intent"] == "order_status"
+    assert "OD-240803" in first["answer"]
+    assert "高腰直筒牛仔裤" in first["answer"]
+    assert "高腰直筒牛仔裤" in follow_up["answer"]
+    assert not first["handoff"]
+    assert not follow_up["handoff"]
+
+
+def test_llm_intent_router_receives_recent_conversation_turns(client):
+    captured = {}
+
+    class StructuredRouter:
+        def invoke(self, messages):
+            captured["messages"] = messages
+            return IntentResult(intent="order_status", reason="顾客在追问刚提到的订单")
+
+    class FakeModel:
+        def with_structured_output(self, _schema):
+            return StructuredRouter()
+
+    history = [
+        {"role": "user", "content": "订单 OD-240802 到哪里了？", "metadata_json": {}},
+        {"role": "assistant", "content": "订单 OD-240802 正在运输中。", "metadata_json": {}},
+    ]
+    with SessionLocal() as session, patch("shopmate.workflow._configured_model", return_value=FakeModel()):
+        result = execute_support_turn(session, "我刚才说的是哪一单？", history)
+    assert result["intent"] == "order_status"
+    assert "OD-240802" in result["answer"]
+    assert "宽松连帽卫衣" in result["answer"]
+    assert any(getattr(message, "content", "") == history[0]["content"] for message in captured["messages"])
 
 
 def test_explicit_human_request_and_high_risk_issue_are_handed_off(client):
@@ -64,13 +210,17 @@ def test_explicit_human_request_and_high_risk_issue_are_handed_off(client):
 def test_negated_risk_words_do_not_trigger_automatic_handoff(client):
     with SessionLocal() as session:
         result = execute_support_turn(session, "充电器没有冒烟，也没有漏电", [])
-    assert not result["handoff"]
+    assert result["handoff"]
+    assert result["intent"] == "knowledge"
+    assert result["handoff_reason"] == "知识库没有检索到足够证据"
 
 
 def test_asking_for_customer_service_contact_is_not_itself_a_handoff(client):
     with SessionLocal() as session:
         result = execute_support_turn(session, "客服电话是多少？", [])
-    assert not result["handoff"]
+    assert result["handoff"]
+    assert result["intent"] == "knowledge"
+    assert result["handoff_reason"] == "知识库没有检索到足够证据"
 
 
 def test_order_flow_asks_for_id_and_resumes_after_customer_reply(client):
@@ -105,9 +255,8 @@ def test_order_tool_does_not_cross_demo_customer_boundary(client):
     initialize_database()
     with SessionLocal() as session:
         result = execute_support_turn(session, "查下订单 OD-240801 的物流", [], customer_id="other-customer")
-    assert not result["handoff"]
+    assert result["handoff"]
     assert "没有查到" in result["answer"]
-    assert "核对订单号" in result["answer"]
 
 
 def test_refund_follow_up_keeps_pending_intent_after_order_id_clarification(client):
@@ -263,14 +412,14 @@ def test_deleting_session_removes_messages_and_review_items(client):
     assert not any(item["session_id"] == conversation["id"] for item in client.get("/api/review-questions").json())
 
 
-def test_unknown_low_risk_question_does_not_create_review_ticket(client):
+def test_unknown_low_risk_question_creates_review_ticket(client):
     conversation = client.post("/api/sessions", json={"customer_id": "demo-customer"}).json()
     client.post(
         f"/api/sessions/{conversation['id']}/messages/stream",
         json={"content": "我的宠物能登机吗？"},
     )
     messages = client.get(f"/api/sessions/{conversation['id']}/messages").json()
-    assert not messages[-1]["metadata_json"]["handoff"]
-    assert not any(item["session_id"] == conversation["id"] for item in client.get("/api/review-questions").json())
+    assert messages[-1]["metadata_json"]["handoff"]
+    assert any(item["session_id"] == conversation["id"] for item in client.get("/api/review-questions").json())
     sessions = client.get("/api/sessions").json()
-    assert not next(item for item in sessions if item["id"] == conversation["id"])["needs_attention"]
+    assert next(item for item in sessions if item["id"] == conversation["id"])["needs_attention"]

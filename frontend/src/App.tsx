@@ -6,13 +6,13 @@ import {
   TicketCheck, Trash2, UserRound, X,
 } from "lucide-react";
 import {
-  api, streamMessage, type ClientConfig, type DemoOrder, type KnowledgeEntry,
-  type ReviewQuestion, type Source, type SupportMessage, type SupportSession,
+  api, streamMessage, type ClientConfig, type DemoOrder, type KnowledgeEntry, type Product,
+  type RagStatus, type ReviewQuestion, type Source, type SupportMessage, type SupportSession,
 } from "./api";
 
-type View = "inbox" | "knowledge" | "review";
+type View = "inbox" | "knowledge" | "catalog" | "review";
 
-const quickQuestions = ["邮费是多少？", "签收后几天内可以退货？", "订单 OD-240802 到哪里了？"];
+const quickQuestions = ["邮费是多少？", "签收后几天内可以退货？", "你们有哪些衣服？"];
 
 function formatTime(value: string) {
   return new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit" }).format(new Date(value));
@@ -38,6 +38,8 @@ function App() {
   const [knowledge, setKnowledge] = useState<KnowledgeEntry[]>([]);
   const [questions, setQuestions] = useState<ReviewQuestion[]>([]);
   const [orders, setOrders] = useState<DemoOrder[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [ragStatus, setRagStatus] = useState<RagStatus | null>(null);
   const [input, setInput] = useState("");
   const [agentReply, setAgentReply] = useState("");
   const [busy, setBusy] = useState(false);
@@ -50,14 +52,16 @@ function App() {
   const initializingSession = useRef(false);
 
   const reloadWorkspace = useCallback(async () => {
-    const [nextConfig, nextSessions, nextKnowledge, nextQuestions, nextOrders] = await Promise.all([
-      api.config(), api.sessions(), api.knowledge(), api.reviewQuestions(), api.demoOrders(),
+    const [nextConfig, nextSessions, nextKnowledge, nextQuestions, nextOrders, nextProducts, nextRagStatus] = await Promise.all([
+      api.config(), api.sessions(), api.knowledge(), api.reviewQuestions(), api.demoOrders(), api.catalogProducts(), api.ragStatus(),
     ]);
     setConfig(nextConfig);
     setSessions(nextSessions);
     setKnowledge(nextKnowledge);
     setQuestions(nextQuestions);
     setOrders(nextOrders);
+    setProducts(nextProducts);
+    setRagStatus(nextRagStatus);
     if (nextSessions.length) setActiveSession((current) => current || nextSessions[0].id);
     if (!nextSessions.length && !initializingSession.current) {
       initializingSession.current = true;
@@ -195,7 +199,7 @@ function App() {
     );
   }, [sessions, search, sessionFilter]);
 
-  const activeTitle = view === "inbox" ? "客服接待" : view === "knowledge" ? "知识库" : "待补充问题";
+  const activeTitle = view === "inbox" ? "客服接待" : view === "knowledge" ? "知识库" : view === "catalog" ? "商品目录" : "待补充问题";
 
   return (
     <div className="app-shell">
@@ -208,7 +212,8 @@ function App() {
         <nav className="primary-nav" aria-label="主导航">
           <button className={view === "inbox" ? "active" : ""} onClick={() => setView("inbox")}><MessageSquareText size={17} /><span>客服接待</span><span className="nav-count">{sessions.length}</span></button>
           <button className={view === "knowledge" ? "active" : ""} onClick={() => setView("knowledge")}><BookOpen size={17} /><span>知识库</span><span className="nav-count">{knowledge.length}</span></button>
-          <button className={view === "review" ? "active" : ""} onClick={() => setView("review")}><Inbox size={17} /><span>待补充问题</span>{questions.length > 0 && <span className="nav-alert">{questions.length}</span>}</button>
+          <button className={view === "catalog" ? "active" : ""} onClick={() => setView("catalog")}><ShoppingBag size={17} /><span>商品目录</span><span className="nav-count">{products.length}</span></button>
+          <button className={view === "review" ? "active" : ""} onClick={() => setView("review")}><Inbox size={17} /><span>待跟进</span>{questions.length > 0 && <span className="nav-alert">{questions.length}</span>}</button>
         </nav>
         <div className="sidebar-bottom">
           <div className="sidebar-status"><span className="status-indicator" /><span>{config?.model_enabled ? config.model : "本地演示模式"}</span></div>
@@ -220,7 +225,8 @@ function App() {
         <header className="topbar">
           <div className="breadcrumbs"><span>ShopMate</span><span className="crumb-separator">/</span><strong>{activeTitle}</strong></div>
           <div className="topbar-right">
-            <span className={`environment-pill ${config?.model_enabled ? "model-active" : ""}`}><span />{config?.model_enabled ? "DeepSeek 已连接" : "演示数据"}</span>
+            <span className={`environment-pill ${ragStatus?.ready ? "model-active" : ""}`} title={ragStatus?.ready ? `Ollama BGE-M3 + Milvus Lite 已就绪；重排器：${ragStatus.reranker_status}` : "向量检索暂不可用，将使用关键词检索"}><span />{ragStatus?.ready ? ragStatus.reranker_status === "loaded" ? "RAG · BGE-M3 + Reranker" : "Milvus RAG · BGE-M3" : "RAG 降级 · BM25"}</span>
+            {config?.model_enabled && <span className="environment-pill model-active"><span />{config.model}</span>}
             <button className="icon-button" onClick={() => void reloadWorkspace().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "刷新服务状态失败"))} title="刷新服务状态" aria-label="刷新服务状态"><Activity size={17} /></button>
             <a className="icon-button" href="/docs" target="_blank" rel="noreferrer" title="打开 API 文档" aria-label="打开 API 文档"><Settings2 size={17} /></a>
           </div>
@@ -260,7 +266,7 @@ function App() {
                   <div className="welcome-state">
                     <span className="welcome-icon"><Sparkles size={22} /></span>
                     <h2>有什么可以帮到顾客？</h2>
-                    <p>先从知识库检索依据，再决定如何回复。</p>
+                    <p>根据对话、演示商品目录、订单记录和店铺知识回答；缺少依据时转人工跟进。</p>
                     <div className="quick-question-list">{quickQuestions.map((question) => <button key={question} onClick={() => void sendMessage(undefined, question)}><span>{question}</span><ArrowDownLeft size={15} /></button>)}</div>
                   </div>
                 ) : messages.map((message) => (
@@ -291,15 +297,16 @@ function App() {
                 <p className="context-note">仅供本地验证，不连接真实店铺。</p>
                 {orders.map((order) => <button className="order-card" key={order.id} onClick={() => void sendMessage(undefined, `帮我查一下订单 ${order.id} 的物流`)}><span className="order-icon"><ShoppingBag size={16} /></span><span className="order-copy"><strong>{order.item_name}</strong><small>{order.id} · {orderStatusLabel(order.status)}</small></span><ChevronDown size={15} className="order-arrow" /></button>)}
               </section>
-              <section className="safety-note"><ShieldCheck size={17} /><span><strong>安全回复</strong><small>低风险问题会先澄清；明确要求人工、投诉或高风险事项才会转接。</small></span></section>
+              <section className="safety-note"><ShieldCheck size={17} /><span><strong>安全回复</strong><small>优先利用对话上下文和演示店铺数据；知识不足或目录无匹配时转人工核实。</small></span></section>
             </aside>
           </div>
         )}
 
         {view === "knowledge" && <KnowledgeView entries={knowledge} onReload={() => void reloadWorkspace()} />}
+        {view === "catalog" && <ProductCatalogView products={products} />}
         {view === "review" && <ReviewView questions={questions} onReload={() => void reloadWorkspace()} />}
       </main>
-      {selectedSource && <div className="drawer-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelectedSource(null); }}><aside className="source-drawer"><header><div><span className="section-kicker">KNOWLEDGE SOURCE</span><h2>引用依据</h2></div><button className="icon-button" onClick={() => setSelectedSource(null)} aria-label="关闭"><X size={18} /></button></header><div className="source-detail"><span className="source-category">{selectedSource.category}</span><h3>{selectedSource.title}</h3><p>{selectedSource.excerpt}</p><div className="source-score"><span>混合检索置信提示</span><strong>{Math.round(selectedSource.confidence * 100)}%</strong></div><small>该提示由 BM25 与字符 n-gram 排序融合估算，不等同于模型校准概率。</small></div></aside></div>}
+      {selectedSource && <div className="drawer-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelectedSource(null); }}><aside className="source-drawer"><header><div><span className="section-kicker">{selectedSource.source_type === "product" ? "DEMO STORE CATALOG" : "KNOWLEDGE SOURCE"}</span><h2>引用依据</h2></div><button className="icon-button" onClick={() => setSelectedSource(null)} aria-label="关闭"><X size={18} /></button></header><div className="source-detail"><span className="source-category">{selectedSource.category}</span><h3>{selectedSource.title}</h3><p>{selectedSource.excerpt}</p>{selectedSource.source_type !== "product" && <><div className="source-score"><span>RAG 证据置信提示</span><strong>{Math.round(selectedSource.confidence * 100)}%</strong></div><small>由 BGE-M3 语义相似度、BM25、字符 n-gram 与 RRF 排名合成；不是经过校准的概率。</small></>}</div></aside></div>}
     </div>
   );
 }
@@ -374,6 +381,25 @@ function KnowledgeView({ entries, onReload }: { entries: KnowledgeEntry[]; onRel
   );
 }
 
+function ProductCatalogView({ products }: { products: Product[] }) {
+  return (
+    <section className="management-page">
+      <header className="management-header"><div><span className="section-kicker">DEMO STORE INTEGRATION</span><h1>模拟店铺商品目录</h1><p>客服 Agent 从这份本地演示目录查询商品、售价和库存。数据不连接真实店铺。</p></div><span className="open-queue-count"><ShoppingBag size={16} />{products.length} 款商品</span></header>
+      <div className="product-catalog-grid">
+        {products.map((product) => (
+          <article className="product-catalog-card" key={product.id}>
+            <div className="product-catalog-card__top"><span className="category-chip">{product.category}</span><span className={product.stock > 0 ? "stock-pill in-stock" : "stock-pill out-of-stock"}>{product.stock > 0 ? `库存 ${product.stock}` : "暂时无货"}</span></div>
+            <h2>{product.name}</h2>
+            <p>{product.description}</p>
+            <div className="product-catalog-card__bottom"><strong>¥{Number(product.price).toFixed(2)}</strong><small>{product.sku}</small></div>
+          </article>
+        ))}
+      </div>
+      <div className="management-footnote"><ShieldCheck size={15} />商品资料作为 Agent 的结构化查询依据；没有匹配到的商品或库存信息会转交人工核实。</div>
+    </section>
+  );
+}
+
 function ReviewView({ questions, onReload }: { questions: ReviewQuestion[]; onReload: () => void }) {
   const [selected, setSelected] = useState<ReviewQuestion | null>(null);
   const [title, setTitle] = useState("");
@@ -402,7 +428,7 @@ function ReviewView({ questions, onReload }: { questions: ReviewQuestion[]; onRe
 
   return (
     <section className="management-page">
-      <header className="management-header"><div><span className="section-kicker">HUMAN REVIEW LOOP</span><h1>待补充问题</h1><p>用户要求人工、提出投诉或遇到高风险问题时，会进入这里。</p></div><span className="open-queue-count"><Inbox size={17} />{questions.length} 条待处理</span></header>
+      <header className="management-header"><div><span className="section-kicker">HUMAN REVIEW LOOP</span><h1>待跟进问题</h1><p>无可靠知识或商品证据、用户要求人工、投诉及高风险问题会进入这里。</p></div><span className="open-queue-count"><Inbox size={17} />{questions.length} 条待处理</span></header>
       {error && <div className="inline-error" role="alert">{error}</div>}
       <div className="review-list">{questions.map((question) => <article className="review-item" key={question.id}><div className="review-icon"><CircleHelp size={18} /></div><div className="review-content"><div className="review-meta"><span className="status-pending"><i />待补充</span><span>{question.reason}</span><time><Clock3 size={13} />{formatTime(question.created_at)}</time></div><h2>{question.question}</h2><p>意图：{question.intent}{question.session_id ? ` · 会话 ${question.session_id.slice(0, 8)}` : ""}</p></div><button className="secondary-button" onClick={() => { setSelected(question); setTitle(question.question.slice(0, 80)); setAnswer(""); setKeywords(""); }}>补充知识 <Plus size={15} /></button></article>)}{questions.length === 0 && <div className="review-empty"><span><TicketCheck size={24} /></span><h2>问题池是空的</h2><p>这里显示需要人工跟进或核实的重点问题。</p></div>}</div>
       {selected && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelected(null); }}><form className="resolve-modal" onSubmit={(event) => void resolve(event)}><header><div><span className="section-kicker">KNOWLEDGE FLYWHEEL</span><h2>将答案补入知识库</h2></div><button className="icon-button" type="button" onClick={() => setSelected(null)} aria-label="关闭"><X size={18} /></button></header><div className="question-quote"><small>顾客原问题</small><p>{selected.question}</p><span>{selected.reason}</span></div><label>知识标题<input required minLength={2} value={title} onChange={(event) => setTitle(event.target.value)} /></label><label>分类<input required minLength={2} value={category} onChange={(event) => setCategory(event.target.value)} /></label><label>审核后的标准答复<textarea required minLength={10} rows={5} value={answer} onChange={(event) => setAnswer(event.target.value)} placeholder="请填写审核确认、可公开给顾客的答复" /></label><label>检索关键词<input value={keywords} onChange={(event) => setKeywords(event.target.value)} placeholder="用中文逗号分隔" /></label><p className="modal-note"><ShieldCheck size={14} />保存后会新增一条启用知识，并关闭此问题。</p>{error && <div className="inline-error">{error}</div>}<footer><button type="button" className="secondary-button" onClick={() => setSelected(null)}>取消</button><button className="primary-button" disabled={saving}>{saving ? <LoaderCircle className="spin" size={16} /> : <Check size={16} />}保存并更新知识</button></footer></form></div>}

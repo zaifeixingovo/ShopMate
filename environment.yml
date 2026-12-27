@@ -18,3 +18,10 @@ dependencies:
   - pytest>=8,<9
   - httpx>=0.27
   - ruff>=0.6
+  - pip
+  - pip:
+      - setuptools>=68,<81
+      - httpx>=0.27,<1
+      - pymilvus[milvus_lite]>=2.5,<3
+      - milvus-lite>=2.5,<3
+      - fastembed>=0.10,<1

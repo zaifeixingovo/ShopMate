@@ -5,6 +5,20 @@ export type Source = {
   excerpt: string;
   score: number;
   confidence: number;
+  source_type?: "knowledge" | "product";
+};
+
+export type Product = {
+  id: number;
+  sku: string;
+  name: string;
+  category: string;
+  description: string;
+  price: number | string;
+  stock: number;
+  keywords: string[];
+  enabled: boolean;
+  updated_at: string;
 };
 
 export type SupportMessage = {
@@ -58,6 +72,20 @@ export type DemoOrder = {
 
 export type ClientConfig = { model_enabled: boolean; model: string; provider: string };
 
+export type RagStatus = {
+  provider: string;
+  model: string;
+  model_available: boolean;
+  ollama_status: string;
+  vector_store: string;
+  collection: string;
+  milvus_status: string;
+  reranker_enabled: boolean;
+  reranker_model: string | null;
+  reranker_status: string;
+  ready: boolean;
+};
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, {
     ...init,
@@ -92,6 +120,8 @@ export const api = {
   resolveReview: (id: number, payload: { answer: string; title: string; category: string; keywords: string[] }) =>
     request<ReviewQuestion>(`/api/review-questions/${id}/resolve`, { method: "POST", body: JSON.stringify(payload) }),
   demoOrders: () => request<DemoOrder[]>("/api/demo/orders"),
+  catalogProducts: () => request<Product[]>("/api/catalog/products"),
+  ragStatus: () => request<RagStatus>("/api/rag/status"),
 };
 
 export async function streamMessage(

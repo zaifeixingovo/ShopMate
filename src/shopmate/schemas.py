@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -68,3 +69,16 @@ class ReviewResolve(BaseModel):
     title: str = Field(min_length=2, max_length=180)
     category: str = Field(min_length=2, max_length=64)
     keywords: list[str] = Field(default_factory=list, max_length=30)
+
+
+class ProductRead(BaseModel):
+    id: int
+    sku: str
+    name: str
+    category: str
+    description: str
+    price: Decimal
+    stock: int
+    keywords: list[str]
+    enabled: bool
+    updated_at: datetime

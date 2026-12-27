@@ -8,6 +8,8 @@ _database_file = tempfile.NamedTemporaryFile(prefix="shopmate-test-", suffix=".d
 _database_file.close()
 os.environ["DATABASE_URL"] = f"sqlite:///{_database_file.name}"
 os.environ.pop("DEEPSEEK_API_KEY", None)
+os.environ.pop("LANGFUSE_PUBLIC_KEY", None)
+os.environ.pop("LANGFUSE_SECRET_KEY", None)
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402

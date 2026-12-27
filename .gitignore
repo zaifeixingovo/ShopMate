@@ -13,5 +13,6 @@ __pycache__/
 frontend/node_modules/
 frontend/dist/
 frontend/tsconfig.tsbuildinfo
+runtime/
 src/*.egg-info/
 .coverage

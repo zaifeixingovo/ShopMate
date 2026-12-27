@@ -1,4 +1,28 @@
 services:
+  ollama:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    volumes:
+      - shopmate_ollama:/root/.ollama
+    ports:
+      - "127.0.0.1:11434:11434"
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  ollama-model:
+    image: ollama/ollama:latest
+    restart: "no"
+    entrypoint: ["ollama"]
+    command: ["pull", "bge-m3"]
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    depends_on:
+      ollama:
+        condition: service_healthy
+
   db:
     image: postgres:16-alpine
     restart: unless-stopped
@@ -23,11 +47,27 @@ services:
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
       DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
       DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-flash}
+      OLLAMA_BASE_URL: http://ollama:11434
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-bge-m3}
+      MILVUS_LITE_PATH: /app/runtime/milvus/shopmate.db
+      MILVUS_COLLECTION: ${MILVUS_COLLECTION:-shopmate_knowledge}
+      RAG_MIN_SIMILARITY: ${RAG_MIN_SIMILARITY:-0.60}
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+      LANGFUSE_BASE_URL: ${LANGFUSE_BASE_URL:-https://cloud.langfuse.com}
+      RERANKER_ENABLED: ${RERANKER_ENABLED:-false}
+      RERANKER_MODEL: ${RERANKER_MODEL:-BAAI/bge-reranker-v2-m3-int8}
+      RERANKER_CACHE_DIR: /root/.cache/shopmate/fastembed
       CORS_ORIGINS: http://localhost:8080,http://127.0.0.1:8080
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     depends_on:
       db:
         condition: service_healthy
+      ollama-model:
+        condition: service_completed_successfully
+    volumes:
+      - shopmate_milvus:/app/runtime/milvus
+      - shopmate_reranker:/root/.cache/shopmate/fastembed
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
       interval: 10s
@@ -53,3 +93,6 @@ services:
 
 volumes:
   shopmate_postgres:
+  shopmate_ollama:
+  shopmate_milvus:
+  shopmate_reranker:

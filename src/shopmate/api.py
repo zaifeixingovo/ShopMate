@@ -17,13 +17,15 @@ from sqlalchemy.orm import Session, selectinload
 
 from .config import cors_origins, model_config
 from .database import SessionLocal, engine, get_session
-from .models import ChatMessage, KnowledgeEntry, ReviewQuestion, SupportSession
+from .models import ChatMessage, DemoProduct, KnowledgeEntry, ReviewQuestion, SupportSession
+from .rag import rag_store
 from .schemas import (
     AgentMessageCreate,
     KnowledgeCreate,
     KnowledgeRead,
     MessageCreate,
     MessageRead,
+    ProductRead,
     ReviewRead,
     ReviewResolve,
     SessionCreate,
@@ -39,6 +41,12 @@ logger = logging.getLogger("shopmate.api")
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     initialize_database()
+    try:
+        with SessionLocal() as session:
+            entries = list(session.scalars(select(KnowledgeEntry).where(KnowledgeEntry.enabled.is_(True))))
+            rag_store.synchronize(entries)
+    except Exception:
+        logger.warning("Local semantic index could not be initialized; lexical retrieval remains available", exc_info=True)
     yield
 
 
@@ -241,7 +249,7 @@ async def send_message(
         raise HTTPException(status_code=422, detail="消息不能为空")
     history = [
         {"role": item.role, "content": item.content, "metadata_json": item.metadata_json}
-        for item in conversation.messages[-12:]
+        for item in conversation.messages[-40:]
     ]
     user_message = ChatMessage(session_id=session_id, role="user", content=question)
     session.add(user_message)
@@ -271,6 +279,7 @@ async def send_message(
                     history,
                     customer_id=customer_id,
                     on_token=lambda value: publish("delta", {"text": value}),
+                    trace_id=trace_id,
                 )
                 assistant_message = ChatMessage(
                     session_id=session_id,
@@ -405,12 +414,28 @@ def list_knowledge(
     return list(session.scalars(query))
 
 
+@app.get("/api/rag/status")
+def rag_status() -> dict[str, Any]:
+    return rag_store.status()
+
+
+@app.get("/api/catalog/products", response_model=list[ProductRead])
+def list_catalog_products(session: Session = Depends(get_session)) -> list[DemoProduct]:
+    query = (
+        select(DemoProduct)
+        .where(DemoProduct.enabled.is_(True))
+        .order_by(DemoProduct.category, DemoProduct.name)
+    )
+    return list(session.scalars(query))
+
+
 @app.post("/api/knowledge", response_model=KnowledgeRead, status_code=status.HTTP_201_CREATED)
 def create_knowledge(payload: KnowledgeCreate, session: Session = Depends(get_session)) -> KnowledgeEntry:
     row = KnowledgeEntry(**payload.model_dump())
     session.add(row)
     session.commit()
     session.refresh(row)
+    rag_store.invalidate()
     return row
 
 
@@ -427,6 +452,7 @@ def update_knowledge(
         setattr(row, key, value)
     session.commit()
     session.refresh(row)
+    rag_store.invalidate()
     return row
 
 
@@ -437,6 +463,7 @@ def delete_knowledge(entry_id: int, session: Session = Depends(get_session)) -> 
         raise HTTPException(status_code=404, detail="知识条目不存在")
     session.delete(row)
     session.commit()
+    rag_store.invalidate()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -473,6 +500,7 @@ def resolve_review_question(
     row.resolution = payload.answer
     session.commit()
     session.refresh(row)
+    rag_store.invalidate()
     return row
 
 
