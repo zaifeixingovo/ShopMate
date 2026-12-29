@@ -12,6 +12,7 @@ from shopmate.workflow import (
     IntentResult,
     _context_window,
     _langfuse_callback,
+    _langfuse_client,
     _manage_context,
     _retrieval_query,
     execute_support_turn,
@@ -84,14 +85,18 @@ def test_fine_intent_expansion_adds_domain_terms_before_rag_retrieval():
 def test_langfuse_callback_uses_base_url_as_host_without_sending_trace(monkeypatch):
     captured = {}
 
+    class FakeLangfuseClient:
+        def __init__(self, *, public_key, secret_key, host):
+            captured["client"] = (public_key, secret_key, host)
+
     class FakeCallbackHandler:
-        def __init__(self, *, public_key, trace_context, update_trace):
+        def __init__(self, *, public_key, trace_context):
             captured["public_key"] = public_key
             captured["trace_context"] = trace_context
-            captured["update_trace"] = update_trace
 
     langfuse_package = ModuleType("langfuse")
     langfuse_package.__path__ = []
+    langfuse_package.Langfuse = FakeLangfuseClient
     langchain_module = ModuleType("langfuse.langchain")
     langchain_module.CallbackHandler = FakeCallbackHandler
     monkeypatch.setitem(sys.modules, "langfuse", langfuse_package)
@@ -100,14 +105,16 @@ def test_langfuse_callback_uses_base_url_as_host_without_sending_trace(monkeypat
     monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-test")
     monkeypatch.delenv("LANGFUSE_HOST", raising=False)
     monkeypatch.setenv("LANGFUSE_BASE_URL", "https://cloud.langfuse.com")
+    _langfuse_client.cache_clear()
 
     callback = _langfuse_callback("a" * 32)
 
     assert isinstance(callback, FakeCallbackHandler)
     assert captured["public_key"] == "pk-test"
+    assert captured["client"] == ("pk-test", "sk-test", "https://cloud.langfuse.com")
     assert captured["trace_context"] == {"trace_id": "a" * 32}
-    assert captured["update_trace"] is True
     assert os.environ["LANGFUSE_HOST"] == "https://cloud.langfuse.com"
+    _langfuse_client.cache_clear()
 
 
 def test_langfuse_callback_stays_disabled_without_both_keys(monkeypatch):

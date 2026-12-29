@@ -7,6 +7,7 @@ import os
 import re
 import sys
 from collections.abc import Callable
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal, TypedDict
 
@@ -158,21 +159,32 @@ def _configured_model() -> ChatOpenAI | None:
     )
 
 
-def _langfuse_callback(trace_id: str | None = None):
-    import os
+@lru_cache(maxsize=4)
+def _langfuse_client(public_key: str, secret_key: str, host: str):
+    from langfuse import Langfuse
 
+    return Langfuse(public_key=public_key, secret_key=secret_key, host=host or None)
+
+
+def _langfuse_settings() -> tuple[str, str, str]:
     public_key = os.getenv("LANGFUSE_PUBLIC_KEY", "").strip()
     secret_key = os.getenv("LANGFUSE_SECRET_KEY", "").strip()
+    host = os.getenv("LANGFUSE_HOST", "").strip() or os.getenv("LANGFUSE_BASE_URL", "").strip()
+    if host and not os.getenv("LANGFUSE_HOST", "").strip():
+        os.environ["LANGFUSE_HOST"] = host
+    return public_key, secret_key, host
+
+
+def _langfuse_callback(trace_id: str | None = None):
+    public_key, secret_key, host = _langfuse_settings()
     if not public_key or not secret_key:
         return None
     try:
         from langfuse.langchain import CallbackHandler
 
-        host = os.getenv("LANGFUSE_HOST", "").strip() or os.getenv("LANGFUSE_BASE_URL", "").strip()
-        if host and not os.getenv("LANGFUSE_HOST", "").strip():
-            os.environ["LANGFUSE_HOST"] = host
+        _langfuse_client(public_key, secret_key, host)
         trace_context = {"trace_id": trace_id} if trace_id else None
-        return CallbackHandler(public_key=public_key, trace_context=trace_context, update_trace=True)
+        return CallbackHandler(public_key=public_key, trace_context=trace_context)
     except Exception:
         logger.warning("Langfuse callback is configured but unavailable", exc_info=True)
         return None
@@ -1074,7 +1086,8 @@ def execute_support_turn(
     finally:
         if callback is not None:
             try:
-                callback.client.flush()
+                public_key, secret_key, host = _langfuse_settings()
+                _langfuse_client(public_key, secret_key, host).flush()
             except Exception:
                 logger.warning("Could not flush Langfuse trace", exc_info=True)
     response = {
