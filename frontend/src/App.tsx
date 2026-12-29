@@ -6,7 +6,7 @@ import {
   TicketCheck, Trash2, UserRound, X,
 } from "lucide-react";
 import {
-  api, streamMessage, type ClientConfig, type DemoOrder, type KnowledgeEntry, type Product,
+  api, streamMessage, type ClientConfig, type DemoOrder, type DemoRefund, type KnowledgeEntry, type Product,
   type RagStatus, type ReviewQuestion, type Source, type SupportMessage, type SupportSession,
 } from "./api";
 
@@ -38,6 +38,7 @@ function App() {
   const [knowledge, setKnowledge] = useState<KnowledgeEntry[]>([]);
   const [questions, setQuestions] = useState<ReviewQuestion[]>([]);
   const [orders, setOrders] = useState<DemoOrder[]>([]);
+  const [refunds, setRefunds] = useState<DemoRefund[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [ragStatus, setRagStatus] = useState<RagStatus | null>(null);
   const [input, setInput] = useState("");
@@ -52,14 +53,15 @@ function App() {
   const initializingSession = useRef(false);
 
   const reloadWorkspace = useCallback(async () => {
-    const [nextConfig, nextSessions, nextKnowledge, nextQuestions, nextOrders, nextProducts, nextRagStatus] = await Promise.all([
-      api.config(), api.sessions(), api.knowledge(), api.reviewQuestions(), api.demoOrders(), api.catalogProducts(), api.ragStatus(),
+    const [nextConfig, nextSessions, nextKnowledge, nextQuestions, nextOrders, nextRefunds, nextProducts, nextRagStatus] = await Promise.all([
+      api.config(), api.sessions(), api.knowledge(), api.reviewQuestions(), api.demoOrders(), api.demoRefunds(), api.catalogProducts(), api.ragStatus(),
     ]);
     setConfig(nextConfig);
     setSessions(nextSessions);
     setKnowledge(nextKnowledge);
     setQuestions(nextQuestions);
     setOrders(nextOrders);
+    setRefunds(nextRefunds);
     setProducts(nextProducts);
     setRagStatus(nextRagStatus);
     if (nextSessions.length) setActiveSession((current) => current || nextSessions[0].id);
@@ -297,6 +299,12 @@ function App() {
                 <p className="context-note">仅供本地验证，不连接真实店铺。</p>
                 {orders.map((order) => <button className="order-card" key={order.id} onClick={() => void sendMessage(undefined, `帮我查一下订单 ${order.id} 的物流`)}><span className="order-icon"><ShoppingBag size={16} /></span><span className="order-copy"><strong>{order.item_name}</strong><small>{order.id} · {orderStatusLabel(order.status)}</small></span><ChevronDown size={15} className="order-arrow" /></button>)}
               </section>
+              <section className="context-section">
+                <div className="context-heading"><div><span className="section-kicker">SIMULATED SERVICE</span><h2>模拟退款记录</h2></div><span className="nav-count">{refunds.length}</span></div>
+                <p className="context-note">仅写入演示数据库，不会发生真实资金变动。</p>
+                {refunds.slice(0, 3).map((refund) => <div className="detail-line" key={refund.id}><span>{refund.order_id} · ¥{Number(refund.amount).toFixed(2)}</span><strong>{refund.status === "simulated_success" ? "模拟成功" : refund.status}</strong></div>)}
+                {!refunds.length && <p className="context-note">暂无记录；可用符合演示条件的订单测试退款模拟。</p>}
+              </section>
               <section className="safety-note"><ShieldCheck size={17} /><span><strong>安全回复</strong><small>优先利用对话上下文和演示店铺数据；知识不足或目录无匹配时转人工核实。</small></span></section>
             </aside>
           </div>
@@ -391,6 +399,16 @@ function ProductCatalogView({ products }: { products: Product[] }) {
             <div className="product-catalog-card__top"><span className="category-chip">{product.category}</span><span className={product.stock > 0 ? "stock-pill in-stock" : "stock-pill out-of-stock"}>{product.stock > 0 ? `库存 ${product.stock}` : "暂时无货"}</span></div>
             <h2>{product.name}</h2>
             <p>{product.description}</p>
+            <details className="variant-details">
+              <summary>颜色、尺码与规格库存</summary>
+              <div className="variant-list">
+                {product.variants.map((variant) => (
+                  <span key={variant.sku} className={variant.stock > 0 ? "variant-in-stock" : "variant-out-of-stock"}>
+                    {variant.color} · {variant.size}：{variant.stock}件
+                  </span>
+                ))}
+              </div>
+            </details>
             <div className="product-catalog-card__bottom"><strong>¥{Number(product.price).toFixed(2)}</strong><small>{product.sku}</small></div>
           </article>
         ))}

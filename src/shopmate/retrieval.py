@@ -82,6 +82,7 @@ def hybrid_search(
     entries: list[KnowledgeEntry],
     limit: int = 4,
     semantic_ranking: list[tuple[int, float]] | None = None,
+    external_ranking: list[int] | None = None,
     rerank_scores: dict[int, float] | None = None,
 ) -> list[RetrievalHit]:
     active = [entry for entry in entries if entry.enabled]
@@ -94,6 +95,8 @@ def hybrid_search(
     rankings = [lexical, character]
     if semantic_ranking:
         rankings.append([index for index, _ in semantic_ranking])
+    if external_ranking:
+        rankings.append(external_ranking)
     for ranking in rankings:
         for rank, index in enumerate(ranking, start=1):
             rrf[index] = rrf.get(index, 0.0) + 1.0 / (60 + rank)

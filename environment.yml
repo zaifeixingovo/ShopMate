@@ -25,3 +25,6 @@ dependencies:
       - pymilvus[milvus_lite]>=2.5,<3
       - milvus-lite>=2.5,<3
       - fastembed>=0.10,<1
+      - langchain>=1,<2
+      - langfuse>=3,<4
+      - langchain-mcp-adapters>=0.3,<1

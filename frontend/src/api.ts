@@ -16,6 +16,7 @@ export type Product = {
   description: string;
   price: number | string;
   stock: number;
+  variants: { sku: string; color: string; size: string; stock: number }[];
   keywords: string[];
   enabled: boolean;
   updated_at: string;
@@ -70,6 +71,18 @@ export type DemoOrder = {
   tracking_number: string | null;
 };
 
+export type DemoRefund = {
+  id: string;
+  order_id: string;
+  customer_id: string;
+  amount: number | string;
+  reason: string;
+  status: string;
+  real_payment_changed: boolean;
+  created_at: string;
+  demo_only: boolean;
+};
+
 export type ClientConfig = { model_enabled: boolean; model: string; provider: string };
 
 export type RagStatus = {
@@ -120,6 +133,7 @@ export const api = {
   resolveReview: (id: number, payload: { answer: string; title: string; category: string; keywords: string[] }) =>
     request<ReviewQuestion>(`/api/review-questions/${id}/resolve`, { method: "POST", body: JSON.stringify(payload) }),
   demoOrders: () => request<DemoOrder[]>("/api/demo/orders"),
+  demoRefunds: () => request<DemoRefund[]>("/api/demo/refunds"),
   catalogProducts: () => request<Product[]>("/api/catalog/products"),
   ragStatus: () => request<RagStatus>("/api/rag/status"),
 };

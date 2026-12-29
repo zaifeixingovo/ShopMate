@@ -17,7 +17,14 @@ from sqlalchemy.orm import Session, selectinload
 
 from .config import cors_origins, model_config
 from .database import SessionLocal, engine, get_session
-from .models import ChatMessage, DemoProduct, KnowledgeEntry, ReviewQuestion, SupportSession
+from .models import (
+    ChatMessage,
+    DemoProduct,
+    DemoRefundRequest,
+    KnowledgeEntry,
+    ReviewQuestion,
+    SupportSession,
+)
 from .rag import rag_store
 from .schemas import (
     AgentMessageCreate,
@@ -259,7 +266,7 @@ async def send_message(
     session.commit()
     session.close()
 
-    trace_id = uuid.uuid4().hex[:12]
+    trace_id = uuid.uuid4().hex
     loop = asyncio.get_running_loop()
     events: asyncio.Queue[tuple[str, dict]] = asyncio.Queue()
 
@@ -279,6 +286,8 @@ async def send_message(
                     history,
                     customer_id=customer_id,
                     on_token=lambda value: publish("delta", {"text": value}),
+                    trace_id=trace_id,
+                    session_id=session_id,
                 )
                 assistant_message = ChatMessage(
                     session_id=session_id,
@@ -289,6 +298,8 @@ async def send_message(
                     metadata_json={
                         "handoff": result["handoff"],
                         "handoff_reason": result["handoff_reason"],
+                        "agent_name": result.get("agent_name", "fallback_agent"),
+                        "review_created": result.get("review_created", False),
                         "awaiting_order_number": result["awaiting_order_number"],
                         "awaiting_intent": result["awaiting_intent"],
                         "trace_id": trace_id,
@@ -298,7 +309,7 @@ async def send_message(
                 support_session = agent_session.get(SupportSession, session_id)
                 if support_session:
                     support_session.updated_at = datetime.now(timezone.utc)
-                if result["handoff"]:
+                if result["handoff"] and not result.get("review_created"):
                     agent_session.add(
                         ReviewQuestion(
                             session_id=session_id,
@@ -321,6 +332,7 @@ async def send_message(
             logger.exception("Agent turn failed trace_id=%s", trace_id)
             result = {
                 "intent": "unknown",
+                "agent_name": "fallback_agent",
                 "answer": "客服服务暂时遇到问题，请稍后重试或联系人工客服。",
                 "sources": [],
                 "confidence": 0.0,
@@ -339,6 +351,7 @@ async def send_message(
                     metadata_json={
                         "handoff": True,
                         "handoff_reason": result["handoff_reason"],
+                        "agent_name": result["agent_name"],
                         "trace_id": trace_id,
                     },
                 )
@@ -371,6 +384,7 @@ async def send_message(
             {
                 "message_id": result["message_id"],
                 "intent": result["intent"],
+                "agent_name": result.get("agent_name", "fallback_agent"),
                 "handoff": result["handoff"],
                 "awaiting_order_number": result["awaiting_order_number"],
                 "awaiting_intent": result["awaiting_intent"],
@@ -520,3 +534,24 @@ def list_demo_orders() -> list[dict]:
             }
             for order in orders
         ]
+
+
+@app.get("/api/demo/refunds")
+def list_demo_refunds(session: Session = Depends(get_session)) -> list[dict]:
+    records = session.scalars(
+        select(DemoRefundRequest).order_by(desc(DemoRefundRequest.created_at))
+    ).all()
+    return [
+        {
+            "id": record.id,
+            "order_id": record.order_id,
+            "customer_id": record.customer_id,
+            "amount": record.amount,
+            "reason": record.reason,
+            "status": record.status,
+            "real_payment_changed": record.real_payment_changed,
+            "created_at": record.created_at,
+            "demo_only": True,
+        }
+        for record in records
+    ]

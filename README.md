@@ -5,14 +5,15 @@ ShopMate is a standalone e-commerce support-agent workbench. It combines a sourc
 ## What works
 
 - **Customer inbox:** create, search, reopen, and delete persisted conversations; stream assistant replies over Server-Sent Events (SSE).
-- **Evidence-backed RAG:** chunk enabled articles with overlap, embed them using local Ollama `bge-m3`, retrieve semantic neighbors from persistent Milvus Lite, and fuse vector, BM25, and character n-gram TF-IDF rankings with RRF. An optional FastEmbed `BAAI/bge-reranker-v2-m3-int8` cross-encoder reranks fused candidates when its local model is installed and enabled.
-- **Intent and evidence gates:** classify nine fine intents into five deterministic workflow exits (small talk, product, order, knowledge, human handoff). Before generation, apply lexical/vector confidence gates; insufficient evidence creates a human follow-up instead of a guessed answer.
+- **Evidence-backed RAG:** seed 22 editable store policies, chunk enabled articles with overlap, embed them using local Ollama `bge-m3`, retrieve semantic neighbors from persistent Milvus Lite, and fuse vector, BM25, character n-gram TF-IDF, and MCP policy-search rankings with RRF. An optional FastEmbed `BAAI/bge-reranker-v2-m3-int8` cross-encoder reranks fused candidates when its local model is installed and enabled.
+- **Intent and evidence gates:** classify nine fine intents into five domain-agent routes (small talk, product, order, policy, human handoff). LangGraph controls state and execution order; before knowledge generation, lexical/vector confidence gates send unsupported questions to human review.
 - **Conversation state:** keep the latest eight turns verbatim and compact up to 32 older turns into an extractive summary. Order lookup can pause for an order number and resume from the saved intent when the customer replies.
 - **Request tracing:** assign a local trace ID to each streamed turn and store it with the conversation record for debugging.
+- **Optional LLM observability:** attach the Langfuse LangChain callback to each LangGraph turn when both Langfuse keys are configured; the trace ID is included as trace metadata.
 - **Evidence-aware handoff:** when the knowledge base cannot support an answer, or a product cannot be found in the catalog, the assistant declines to guess and creates a human follow-up item. Explicit human requests, complaints, and urgent safety, security, or financial-risk cases use the same handoff path.
 - **Human reply loop:** after a handoff, the staff workbench exposes a manual reply composer in that session. Replies are saved as human-agent messages and close the pending follow-up item; they are not silently added to the FAQ.
-- **Demo store catalog:** seed 10 clothing items with SKU, price, description, and stock. Product questions use catalog records; unavailable items are reported as out of stock, and unknown products are handed off for verification. The API and UI make clear these records are simulated and are not connected to a real shop.
-- **Order tools and conversation context:** look up seeded demo orders and use recent turns to resolve order and product follow-ups. Questions about a recent purchase first check order references from this conversation, then the demo customer's most recent order. General order lookups still ask for an order number when needed. Refund guidance is read-only.
+- **Demo store catalog:** seed 24 clothing and accessory items with SKU, price, description, color/size variants, and per-variant stock. Product questions use catalog records; unknown products ask for clarification. The API and UI make clear these records are simulated and are not connected to a real shop.
+- **Order tools and conversation context:** domain agents use local MCP tools for product/variant search, order lookup, policy article search, refund eligibility, simulated refund records, and human-review ticket creation. Questions about a recent purchase first check order references from this conversation, then the demo customer's most recent order. General order lookups still ask for an order number when needed. The refund tool records demo success only and never contacts a payment provider.
 - **Knowledge operations:** add, edit, enable/disable, and delete articles.
 - **Human-review flywheel:** write an approved answer to the knowledge base and close its review item in one API action.
 - **LLM orchestration:** set `DEEPSEEK_API_KEY` to enable DeepSeek Flash to classify intent from recent conversation history and phrase answers from retrieved knowledge or structured product records. Database tools remain the source of truth for prices, stock, and orders. Without a configured model, deterministic routing and grounded replies remain available.
@@ -27,12 +28,12 @@ React + TypeScript UI
   ├── knowledge console ───────┤
   ├── demo clothing catalog ────┤
   └── human follow-up queue ────┤
-                               ├── LangGraph Workflow: policy/state gates + tool routing
-                               │     ├── optional DeepSeek Agent: classify intent / phrase grounded answer
+                               ├── LangGraph router + domain agent nodes
+                               │     ├── router → product / order / policy / small-talk / human agent
+                               │     ├── MCP stdio tools → product variants, orders, policies, refund simulation
+                               │     ├── optional DeepSeek Flash: classify intent / phrase grounded answer
                                │     ├── knowledge → chunk → Ollama BGE-M3 → Milvus Lite
                                │     │              + BM25 + char n-gram → RRF → optional BGE cross-encoder
-                               │     ├── product lookup → catalog-backed name / price / stock
-                               │     ├── order lookup → history reference / demo order record
                                │     └── missing evidence / human request / complaint / high risk → handoff
                                ├── manual agent reply → conversation history + close handoff ticket
                                └── SQLAlchemy ── SQLite or PostgreSQL
@@ -66,6 +67,10 @@ python scripts/pull_reranker.py
 ```
 
 The reranker is disabled by default and the workflow continues to use RRF/confidence ordering if it is off or cannot load.
+
+Langfuse is optional. Install its callback dependencies with `python -m pip install -e '.[observability]'`, then set `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, and `LANGFUSE_HOST` in the local `.env`. `LANGFUSE_BASE_URL` is also accepted for compatibility. Configured traces may include prompts and model responses, so avoid sending personal or other sensitive customer data.
+
+The product, order, policy, refund, and handoff tools are exposed as an MCP server over local stdio and invoked by their corresponding LangGraph domain-agent nodes. The API starts the MCP tool process on demand; no additional network port or real store credentials are required. Refund simulation writes a local audit row and always tells the customer that no real payment changed.
 
 The `shopmate` environment installs Python 3.11, Node.js 22, backend libraries, and frontend build tools from conda-forge; `nodefaults` avoids Conda's Anaconda default channels. It uses SQLite locally, so no database server is needed for development.
 

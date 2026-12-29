@@ -1,3 +1,6 @@
+import os
+import sys
+from types import ModuleType
 from unittest.mock import patch
 
 from langchain_core.messages import AIMessage
@@ -5,9 +8,10 @@ from langchain_core.messages import AIMessage
 from shopmate.database import SessionLocal
 from shopmate.seed import initialize_database
 from shopmate.workflow import (
-    INTENT_TO_WORKFLOW,
+    INTENT_TO_AGENT,
     IntentResult,
     _context_window,
+    _langfuse_callback,
     _manage_context,
     _retrieval_query,
     execute_support_turn,
@@ -19,6 +23,7 @@ def test_policy_answer_returns_knowledge_citation(client):
     with SessionLocal() as session:
         result = execute_support_turn(session, "邮费是多少？", [])
     assert result["intent"] == "shipping_policy"
+    assert result["agent_name"] == "policy_agent"
     assert result["sources"]
     assert "配送时效与运费" in result["answer"]
     assert not result["handoff"]
@@ -52,10 +57,10 @@ def test_rag_status_exposes_local_embedding_and_vector_store(client):
     assert "reranker_status" in payload
 
 
-def test_nine_fine_intents_collapse_to_five_workflow_paths():
-    assert len(INTENT_TO_WORKFLOW) == 9
-    assert set(INTENT_TO_WORKFLOW.values()) == {
-        "small_talk", "product_inquiry", "order_tool", "retrieve_knowledge", "human_handoff"
+def test_nine_fine_intents_route_to_five_domain_agents():
+    assert len(INTENT_TO_AGENT) == 9
+    assert set(INTENT_TO_AGENT.values()) == {
+        "small_talk_agent", "product_agent", "order_agent", "policy_agent", "human_agent"
     }
     with SessionLocal() as session:
         invoice = execute_support_turn(session, "企业发票的抬头怎么填写？", [])
@@ -74,6 +79,41 @@ def test_fine_intent_expansion_adds_domain_terms_before_rag_retrieval():
         result = execute_support_turn(session, "签收后发现不合适，还能把衣服寄回去吗", [])
     assert result["intent"] == "refund_policy"
     assert result["sources"]
+
+
+def test_langfuse_callback_uses_base_url_as_host_without_sending_trace(monkeypatch):
+    captured = {}
+
+    class FakeCallbackHandler:
+        def __init__(self, *, public_key, trace_context, update_trace):
+            captured["public_key"] = public_key
+            captured["trace_context"] = trace_context
+            captured["update_trace"] = update_trace
+
+    langfuse_package = ModuleType("langfuse")
+    langfuse_package.__path__ = []
+    langchain_module = ModuleType("langfuse.langchain")
+    langchain_module.CallbackHandler = FakeCallbackHandler
+    monkeypatch.setitem(sys.modules, "langfuse", langfuse_package)
+    monkeypatch.setitem(sys.modules, "langfuse.langchain", langchain_module)
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-test")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-test")
+    monkeypatch.delenv("LANGFUSE_HOST", raising=False)
+    monkeypatch.setenv("LANGFUSE_BASE_URL", "https://cloud.langfuse.com")
+
+    callback = _langfuse_callback("a" * 32)
+
+    assert isinstance(callback, FakeCallbackHandler)
+    assert captured["public_key"] == "pk-test"
+    assert captured["trace_context"] == {"trace_id": "a" * 32}
+    assert captured["update_trace"] is True
+    assert os.environ["LANGFUSE_HOST"] == "https://cloud.langfuse.com"
+
+
+def test_langfuse_callback_stays_disabled_without_both_keys(monkeypatch):
+    monkeypatch.delenv("LANGFUSE_PUBLIC_KEY", raising=False)
+    monkeypatch.delenv("LANGFUSE_SECRET_KEY", raising=False)
+    assert _langfuse_callback() is None
 
 
 def test_context_management_keeps_recent_raw_turns_and_compacts_older_history():
@@ -120,6 +160,7 @@ def test_product_request_reads_the_demo_clothing_catalog(client):
     with SessionLocal() as session:
         result = execute_support_turn(session, "你们有连衣裙吗？", [])
     assert result["intent"] == "product_inquiry"
+    assert result["agent_name"] == "product_agent"
     assert not result["handoff"]
     assert "法式碎花连衣裙" in result["answer"]
     assert "239" in result["answer"]
@@ -127,12 +168,13 @@ def test_product_request_reads_the_demo_clothing_catalog(client):
     assert result["sources"][0]["source_type"] == "product"
 
 
-def test_product_catalog_lists_ten_clothing_items_and_inventory(client):
+def test_product_catalog_lists_clothing_variants_and_inventory(client):
     response = client.get("/api/catalog/products")
     assert response.status_code == 200
     products = response.json()
-    assert len(products) == 10
-    assert all("sku" in item and "price" in item and "stock" in item for item in products)
+    assert len(products) == 24
+    assert all("sku" in item and "price" in item and "stock" in item and item["variants"] for item in products)
+    assert all({"sku", "color", "size", "stock"}.issubset(variant) for item in products for variant in item["variants"])
     assert any(item["stock"] == 0 for item in products)
     with SessionLocal() as session:
         result = execute_support_turn(session, "你们有哪些衣服？", [])
@@ -140,12 +182,44 @@ def test_product_catalog_lists_ten_clothing_items_and_inventory(client):
     assert all(item["name"] in result["answer"] for item in products)
 
 
-def test_unknown_catalog_product_is_handed_off(client):
+def test_store_knowledge_seed_covers_common_apparel_questions(client):
+    initialize_database()
+    entries = client.get("/api/knowledge").json()
+
+    assert len(entries) >= 22
+    titles = {entry["title"] for entry in entries}
+    assert {"服装尺码选择与测量", "颜色与商品图片说明", "换货申请流程", "退款审核与到账说明"} <= titles
+
+
+def test_unknown_catalog_product_asks_for_clarification(client):
     with SessionLocal() as session:
         result = execute_support_turn(session, "有羊绒大衣吗？", [])
-    assert result["handoff"]
-    assert "人工客服" in result["answer"]
-    assert "商品目录" in result["handoff_reason"]
+    assert not result["handoff"]
+    assert "商品名称或货号" in result["answer"]
+
+
+def test_product_agent_checks_exact_size_color_stock_through_mcp(client):
+    with SessionLocal() as session:
+        result = execute_support_turn(session, "宽松连帽卫衣灰色M码有货吗？", [])
+
+    assert result["intent"] == "product_inquiry"
+    assert not result["handoff"]
+    assert "灰色 M码" in result["answer"]
+    assert result["sources"][0]["title"] == "宽松连帽卫衣"
+
+
+def test_mcp_product_search_exposes_variant_sku_and_inventory(client):
+    from shopmate.workflow import _mcp_tool_call
+
+    result = _mcp_tool_call(
+        "search_products", {"query": "连帽卫衣", "size": "M", "color": "灰色", "limit": 10}
+    )
+
+    assert result["demo_data"]
+    product = next(item for item in result["products"] if item["sku"] == "SWT-002")
+    assert product["variants"] == [
+        {"sku": "SWT-002-GY-M", "color": "灰色", "size": "M", "stock": 2}
+    ]
 
 
 def test_recent_purchase_question_uses_recent_order_and_conversation_context(client):
@@ -300,6 +374,7 @@ def test_order_flow_asks_for_id_and_resumes_after_customer_reply(client):
             [{"role": "assistant", "content": first["answer"], "metadata_json": {"awaiting_order_number": True}}],
         )
     assert first["awaiting_order_number"]
+    assert first["agent_name"] == "order_agent"
     assert "订单号" in first["answer"]
     assert "YT-DEMO-802" in second["answer"]
     assert second["intent"] == "order_status"
@@ -346,8 +421,9 @@ def test_refund_follow_up_keeps_pending_intent_after_order_id_clarification(clie
         )
     assert first["awaiting_order_number"]
     assert first["awaiting_intent"] == "order_action"
-    assert "已送达" in second["answer"]
-    assert second["sources"]
+    assert "已签收" in second["answer"]
+    assert "符合演示规则" in second["answer"]
+    assert not second["sources"]
 
 
 def test_refund_eligibility_does_not_treat_old_delivery_as_in_window(client):
@@ -355,8 +431,35 @@ def test_refund_eligibility_does_not_treat_old_delivery_as_in_window(client):
     with SessionLocal() as session:
         result = execute_support_turn(session, "订单 OD-240804 还能退吗？", [])
     assert "已超过" in result["answer"]
-    assert "不会自动拒绝" in result["answer"]
     assert result["handoff"] is False
+
+
+def test_explicit_refund_action_creates_only_a_simulated_success_record(client):
+    initialize_database()
+    with SessionLocal() as session:
+        result = execute_support_turn(session, "帮我申请退款，订单 OD-240801", [])
+
+    assert result["intent"] == "order_action"
+    assert not result["handoff"]
+    assert "退款模拟已成功" in result["answer"]
+    assert "没有发生真实资金变动" in result["answer"]
+    records = client.get("/api/demo/refunds").json()
+    refund = next(item for item in records if item["order_id"] == "OD-240801")
+    assert refund["status"] == "simulated_success"
+    assert refund["real_payment_changed"] is False
+    from shopmate.models import DemoRefundRequest
+
+    with SessionLocal() as session:
+        session.delete(session.get(DemoRefundRequest, refund["id"]))
+        session.commit()
+
+
+def test_refund_eligibility_question_does_not_create_refund_record(client):
+    with SessionLocal() as session:
+        result = execute_support_turn(session, "订单 OD-240801 可以退款吗？", [])
+
+    assert "如果你明确要申请" in result["answer"]
+    assert not any(item["order_id"] == "OD-240801" for item in client.get("/api/demo/refunds").json())
 
 
 def test_customer_can_request_human_while_order_id_is_pending(client):
@@ -382,6 +485,8 @@ def test_api_stream_saves_messages_citations_and_handoff_ticket(client):
     messages = client.get(f"/api/sessions/{session['id']}/messages").json()
     assert [item["role"] for item in messages] == ["user", "assistant"]
     assert messages[-1]["metadata_json"]["handoff"]
+    assert messages[-1]["metadata_json"]["agent_name"] == "human_agent"
+    assert messages[-1]["metadata_json"]["review_created"] is True
     assert len(client.get("/api/review-questions").json()) >= 1
 
 

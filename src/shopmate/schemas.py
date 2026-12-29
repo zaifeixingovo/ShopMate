@@ -79,6 +79,7 @@ class ProductRead(BaseModel):
     description: str
     price: Decimal
     stock: int
+    variants: list[dict] = Field(default_factory=list)
     keywords: list[str]
     enabled: bool
     updated_at: datetime
