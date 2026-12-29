@@ -1,22 +1,22 @@
 # ShopMate
 
-ShopMate is a standalone e-commerce support-agent workbench. It combines a source-aware knowledge assistant with deterministic order tools, a human-review queue, and a small operations UI. It is an original implementation based on a common customer-support use case; it is not a copy of another project's source code.
+ShopMate is a standalone e-commerce support-agent workbench. It combines source-aware RAG, intent-specific ReAct agents, local MCP tools, a human-review queue, and an operations UI. It is an original implementation based on a common customer-support use case; it is not a copy of another project's source code.
 
 ## What works
 
 - **Customer inbox:** create, search, reopen, and delete persisted conversations; stream assistant replies over Server-Sent Events (SSE).
 - **Evidence-backed RAG:** seed 22 editable store policies, chunk enabled articles with overlap, embed them using local Ollama `bge-m3`, retrieve semantic neighbors from persistent Milvus Lite, and fuse vector, BM25, character n-gram TF-IDF, and MCP policy-search rankings with RRF. An optional FastEmbed `BAAI/bge-reranker-v2-m3-int8` cross-encoder reranks fused candidates when its local model is installed and enabled.
-- **Intent and evidence gates:** classify nine fine intents into five domain-agent routes (small talk, product, order, policy, human handoff). LangGraph controls state and execution order; before knowledge generation, lexical/vector confidence gates send unsupported questions to human review.
+- **Intent and evidence gates:** classify nine fine intents into five domain-agent routes (small talk, product, order, policy, human handoff). LangGraph controls state and execution order; product, order, policy, and human agents use bounded ReAct loops to choose tools and compose replies from results. Before policy generation, lexical/vector confidence gates send unsupported questions to human review.
 - **Conversation state:** keep the latest eight turns verbatim and compact up to 32 older turns into an extractive summary. Order lookup can pause for an order number and resume from the saved intent when the customer replies.
 - **Request tracing:** assign a local trace ID to each streamed turn and store it with the conversation record for debugging.
 - **Optional LLM observability:** attach the Langfuse LangChain callback to each LangGraph turn when both Langfuse keys are configured; the trace ID is included as trace metadata.
 - **Evidence-aware handoff:** when the knowledge base cannot support an answer, or a product cannot be found in the catalog, the assistant declines to guess and creates a human follow-up item. Explicit human requests, complaints, and urgent safety, security, or financial-risk cases use the same handoff path.
 - **Human reply loop:** after a handoff, the staff workbench exposes a manual reply composer in that session. Replies are saved as human-agent messages and close the pending follow-up item; they are not silently added to the FAQ.
 - **Demo store catalog:** seed 24 clothing and accessory items with SKU, price, description, color/size variants, and per-variant stock. Product questions use catalog records; unknown products ask for clarification. The API and UI make clear these records are simulated and are not connected to a real shop.
-- **Order tools and conversation context:** domain agents use local MCP tools for product/variant search, order lookup, policy article search, refund eligibility, simulated refund records, and human-review ticket creation. Questions about a recent purchase first check order references from this conversation, then the demo customer's most recent order. General order lookups still ask for an order number when needed. The refund tool records demo success only and never contacts a payment provider.
+- **Order tools and conversation context:** domain agents use local MCP tools for product/variant search, item-specific order search, order lookup, policy article search, refund eligibility, simulated refund records, and human-review ticket creation. A product hint such as “卫衣” searches matching customer orders instead of silently selecting an unrelated recent order. General order lookups ask for an order number when no item or order clue matches. The refund tool records demo success only and never contacts a payment provider.
 - **Knowledge operations:** add, edit, enable/disable, and delete articles.
 - **Human-review flywheel:** write an approved answer to the knowledge base and close its review item in one API action.
-- **LLM orchestration:** set `DEEPSEEK_API_KEY` to enable DeepSeek Flash to classify intent from recent conversation history and phrase answers from retrieved knowledge or structured product records. Database tools remain the source of truth for prices, stock, and orders. Without a configured model, deterministic routing and grounded replies remain available.
+- **LLM orchestration:** set `DEEPSEEK_API_KEY` to enable DeepSeek Flash for intent understanding and bounded ReAct tool calls. Agents select MCP/RAG tools from the current question and conversation, then phrase replies from returned evidence. Database records remain the source of truth for prices, stock, orders, and refund eligibility. Without a configured model, deterministic grounded fallbacks remain available.
 - **Persistence and deployment:** SQLite for local development; PostgreSQL 16 and Docker Compose for a self-contained deployment. The UI runs behind Nginx and proxies API/SSE requests.
 - **Schema and quality:** Alembic migrations, pytest workflow/retrieval/API coverage, Ruff checks, TypeScript production build, and GitHub Actions CI.
 
@@ -30,7 +30,8 @@ React + TypeScript UI
   └── human follow-up queue ────┤
                                ├── LangGraph router + domain agent nodes
                                │     ├── router → product / order / policy / small-talk / human agent
-                               │     ├── MCP stdio tools → product variants, orders, policies, refund simulation
+                               │     ├── ReAct loop: DeepSeek tool choice ↔ MCP stdio tools
+                               │     │      └── product variants, item/order search, policies, refund simulation, handoff
                                │     ├── optional DeepSeek Flash: classify intent / phrase grounded answer
                                │     ├── knowledge → chunk → Ollama BGE-M3 → Milvus Lite
                                │     │              + BM25 + char n-gram → RRF → optional BGE cross-encoder

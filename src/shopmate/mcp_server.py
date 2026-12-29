@@ -138,6 +138,57 @@ def get_recent_order(customer_id: str = "demo-customer") -> str:
 
 
 @mcp.tool()
+def search_customer_orders(
+    customer_id: str = "demo-customer",
+    item_hint: str = "",
+    order_id: str = "",
+    limit: int = 10,
+) -> str:
+    """Search a customer's demo orders by exact order ID or mentioned product name."""
+    with SessionLocal() as session:
+        orders = list(
+            session.scalars(
+                select(DemoOrder)
+                .where(DemoOrder.customer_id == customer_id)
+                .order_by(DemoOrder.placed_at.desc())
+            )
+        )
+        if order_id:
+            orders = [order for order in orders if order.id.casefold() == order_id.casefold()]
+        elif item_hint:
+            hint = _normalized(item_hint)
+            products = session.scalars(
+                select(DemoProduct).where(DemoProduct.enabled.is_(True))
+            ).all()
+            matched_product_names = {
+                _normalized(product.name)
+                for product in products
+                if any(
+                    alias and _normalized(alias) in hint
+                    for alias in (product.name, product.category, *(product.keywords or []))
+                )
+            }
+            if matched_product_names:
+                orders = [
+                    order
+                    for order in orders
+                    if any(name in _normalized(order.item_name) for name in matched_product_names)
+                ]
+            else:
+                orders = [order for order in orders if hint in _normalized(order.item_name)]
+        selected = orders[: max(1, min(limit, 20))]
+        return _json(
+            {
+                "orders": [_order_dict(order) for order in selected],
+                "total": len(orders),
+                "item_hint": item_hint,
+                "order_id_query": order_id,
+                "demo_records": True,
+            }
+        )
+
+
+@mcp.tool()
 def search_policy_articles(query: str, limit: int = 8) -> str:
     """Search enabled store policy and service articles using local lexical matching."""
     terms = list(dict.fromkeys(re.findall(r"[a-z0-9]+|[\u3400-\u9fff]", query.casefold())))

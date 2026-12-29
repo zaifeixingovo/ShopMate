@@ -82,6 +82,53 @@ def test_fine_intent_expansion_adds_domain_terms_before_rag_retrieval():
     assert result["sources"]
 
 
+def test_policy_react_agent_retrieves_evidence_before_composing_reply(client):
+    captured = {}
+
+    class StructuredRouter:
+        def invoke(self, _messages):
+            return IntentResult(intent="shipping_policy", reason="查询运费规则")
+
+    class FakeBoundModel:
+        def __init__(self):
+            self.step = 0
+
+        def invoke(self, messages):
+            if self.step == 0:
+                self.step += 1
+                return AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "search_store_knowledge",
+                            "args": {"query": "普通快递运费是多少"},
+                            "id": "policy-search-1",
+                            "type": "tool_call",
+                        }
+                    ],
+                )
+            captured["tool_result"] = next(
+                message.content for message in messages if getattr(message, "type", "") == "tool"
+            )
+            return AIMessage(content="普通订单满 99 元包邮，未满收取 8 元运费。")
+
+    class FakeModel:
+        def with_structured_output(self, _schema):
+            return StructuredRouter()
+
+        def bind_tools(self, tools):
+            captured["tool_names"] = [tool.name for tool in tools]
+            return FakeBoundModel()
+
+    with SessionLocal() as session, patch("shopmate.workflow._configured_model", return_value=FakeModel()):
+        result = execute_support_turn(session, "普通快递运费是多少？", [])
+
+    assert "search_store_knowledge" in captured["tool_names"]
+    assert "配送时效与运费" in captured["tool_result"]
+    assert "8 元运费" in result["answer"]
+    assert result["sources"][0]["title"] == "配送时效与运费"
+
+
 def test_langfuse_callback_uses_base_url_as_host_without_sending_trace(monkeypatch):
     captured = {}
 
@@ -163,6 +210,29 @@ def test_greeting_and_identity_do_not_create_handoff(client):
     assert "智能客服助手" in identity["answer"]
 
 
+def test_small_talk_agent_generates_a_contextual_reply_when_model_is_available(client):
+    captured = {}
+
+    class StructuredRouter:
+        def invoke(self, _messages):
+            return IntentResult(intent="small_talk", reason="顾客打招呼")
+
+    class FakeModel:
+        def with_structured_output(self, _schema):
+            return StructuredRouter()
+
+        def invoke(self, messages):
+            captured["messages"] = messages
+            return AIMessage(content="你好呀，欢迎来到 ShopMate。今天想看看哪类衣服？")
+
+    with SessionLocal() as session, patch("shopmate.workflow._configured_model", return_value=FakeModel()):
+        result = execute_support_turn(session, "你好呀", [])
+
+    assert result["agent_name"] == "small_talk_agent"
+    assert result["answer"] == "你好呀，欢迎来到 ShopMate。今天想看看哪类衣服？"
+    assert captured["messages"][-1].content == "你好呀"
+
+
 def test_product_request_reads_the_demo_clothing_catalog(client):
     with SessionLocal() as session:
         result = execute_support_turn(session, "你们有连衣裙吗？", [])
@@ -215,6 +285,53 @@ def test_product_agent_checks_exact_size_color_stock_through_mcp(client):
     assert result["sources"][0]["title"] == "宽松连帽卫衣"
 
 
+def test_product_react_agent_uses_mcp_variant_tool_then_writes_reply(client):
+    captured = {}
+
+    class StructuredRouter:
+        def invoke(self, _messages):
+            return IntentResult(intent="product_inquiry", reason="查商品规格库存")
+
+    class FakeBoundModel:
+        def __init__(self):
+            self.step = 0
+
+        def invoke(self, messages):
+            if self.step == 0:
+                self.step += 1
+                return AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "search_products",
+                            "args": {"query": "宽松连帽卫衣", "size": "M", "color": "灰色", "limit": 10},
+                            "id": "product-search-1",
+                            "type": "tool_call",
+                        }
+                    ],
+                )
+            captured["tool_result"] = next(
+                message.content for message in messages if getattr(message, "type", "") == "tool"
+            )
+            return AIMessage(content="宽松连帽卫衣灰色 M 码有货，库存 2 件。")
+
+    class FakeModel:
+        def with_structured_output(self, _schema):
+            return StructuredRouter()
+
+        def bind_tools(self, tools):
+            captured["tool_names"] = [tool.name for tool in tools]
+            return FakeBoundModel()
+
+    with SessionLocal() as session, patch("shopmate.workflow._configured_model", return_value=FakeModel()):
+        result = execute_support_turn(session, "宽松连帽卫衣灰色M码有货吗？", [])
+
+    assert "search_products" in captured["tool_names"]
+    assert "SWT-002-GY-M" in captured["tool_result"]
+    assert result["answer"] == "宽松连帽卫衣灰色 M 码有货，库存 2 件。"
+    assert result["sources"][0]["title"] == "宽松连帽卫衣"
+
+
 def test_mcp_product_search_exposes_variant_sku_and_inventory(client):
     from shopmate.workflow import _mcp_tool_call
 
@@ -263,6 +380,75 @@ def test_recent_purchase_question_without_order_number_uses_demo_customer_histor
     assert "高腰直筒牛仔裤" in follow_up["answer"]
     assert not first["handoff"]
     assert not follow_up["handoff"]
+
+
+def test_order_question_matches_the_mentioned_item_instead_of_latest_order(client):
+    with SessionLocal() as session, patch("shopmate.workflow._configured_model", return_value=None):
+        result = execute_support_turn(session, "我之前买的卫衣送到哪里了？", [])
+
+    assert result["intent"] == "order_status"
+    assert result["agent_name"] == "order_agent"
+    assert "OD-240802" in result["answer"]
+    assert "宽松连帽卫衣" in result["answer"]
+    assert "运输中" in result["answer"]
+
+
+def test_mcp_order_search_extracts_product_alias_from_full_user_sentence(client):
+    from shopmate.workflow import _mcp_tool_call
+
+    result = _mcp_tool_call(
+        "search_customer_orders",
+        {
+            "customer_id": "demo-customer",
+            "item_hint": "我之前买了件卫衣送到哪里了？",
+        },
+    )
+
+    assert result["total"] == 1
+    assert result["orders"][0]["order_id"] == "OD-240802"
+    assert result["orders"][0]["item_name"] == "宽松连帽卫衣"
+
+
+def test_order_react_agent_calls_mcp_search_before_composing_reply(client):
+    captured = {}
+
+    class StructuredRouter:
+        def invoke(self, _messages):
+            return IntentResult(intent="order_status", reason="用户问卫衣订单物流")
+
+    class FakeBoundModel:
+        def invoke(self, messages):
+            tool_messages = [message for message in messages if getattr(message, "type", "") == "tool"]
+            if not tool_messages:
+                return AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "search_customer_orders",
+                            "args": {"item_hint": "我之前买了件卫衣送到哪里了？", "order_id": ""},
+                            "id": "order-search-1",
+                            "type": "tool_call",
+                        }
+                    ],
+                )
+            captured["tool_result"] = tool_messages[-1].content
+            return AIMessage(content="我查到你的宽松连帽卫衣订单正在运输中，物流单号是 YT-DEMO-802。")
+
+    class FakeModel:
+        def with_structured_output(self, _schema):
+            return StructuredRouter()
+
+        def bind_tools(self, tools):
+            captured["tool_names"] = [tool.name for tool in tools]
+            return FakeBoundModel()
+
+    with SessionLocal() as session, patch("shopmate.workflow._configured_model", return_value=FakeModel()):
+        result = execute_support_turn(session, "我之前买的卫衣送到哪里了？", [])
+
+    assert "search_customer_orders" in captured["tool_names"]
+    assert "OD-240802" in captured["tool_result"]
+    assert result["agent_name"] == "order_agent"
+    assert result["answer"] == "我查到你的宽松连帽卫衣订单正在运输中，物流单号是 YT-DEMO-802。"
 
 
 def test_llm_intent_router_receives_recent_conversation_turns(client):
@@ -495,6 +681,57 @@ def test_api_stream_saves_messages_citations_and_handoff_ticket(client):
     assert messages[-1]["metadata_json"]["agent_name"] == "human_agent"
     assert messages[-1]["metadata_json"]["review_created"] is True
     assert len(client.get("/api/review-questions").json()) >= 1
+
+
+def test_human_agent_uses_mcp_handoff_tool_and_composes_model_reply(client):
+    conversation = client.post("/api/sessions", json={"customer_id": "demo-customer"}).json()
+    captured = {}
+
+    class FakeBoundModel:
+        def __init__(self):
+            self.step = 0
+
+        def invoke(self, messages):
+            if self.step == 0:
+                self.step += 1
+                return AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "create_handoff_record",
+                            "args": {},
+                            "id": "handoff-create-1",
+                            "type": "tool_call",
+                        }
+                    ],
+                )
+            captured["tool_result"] = next(
+                message.content for message in messages if getattr(message, "type", "") == "tool"
+            )
+            return AIMessage(content="我已把这件事转交人工客服跟进。")
+
+    class FakeModel:
+        def bind_tools(self, tools):
+            captured["tool_names"] = [tool.name for tool in tools]
+            return FakeBoundModel()
+
+    try:
+        with SessionLocal() as session, patch(
+            "shopmate.workflow._configured_model", return_value=FakeModel()
+        ):
+            result = execute_support_turn(
+                session,
+                "我想找人工客服帮忙",
+                [],
+                session_id=conversation["id"],
+            )
+
+        assert "create_handoff_record" in captured["tool_names"]
+        assert '"created": true' in captured["tool_result"]
+        assert result["review_created"] is True
+        assert result["answer"] == "我已把这件事转交人工客服跟进。"
+    finally:
+        client.delete(f"/api/sessions/{conversation['id']}")
 
 
 def test_agent_can_reply_to_handoff_and_close_the_waiting_item(client):
