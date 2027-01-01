@@ -28,7 +28,7 @@ export type SupportMessage = {
   content: string;
   intent: string | null;
   sources: Source[];
-  metadata_json: { handoff?: boolean; handoff_reason?: string; awaiting_order_number?: boolean; awaiting_intent?: string | null; trace_id?: string };
+  metadata_json: { handoff?: boolean; handoff_reason?: string; awaiting_order_number?: boolean; awaiting_intent?: string | null; trace_id?: string; tool_calls?: string[] };
   created_at: string;
 };
 
@@ -65,10 +65,16 @@ export type ReviewQuestion = {
 
 export type DemoOrder = {
   id: string;
+  customer_id: string;
   item_name: string;
+  product_sku: string | null;
+  color: string | null;
+  size: string | null;
+  quantity: number;
   status: string;
   amount: number;
   tracking_number: string | null;
+  tracking_events: {status: string; at: string}[];
 };
 
 export type DemoRefund = {
@@ -93,9 +99,6 @@ export type RagStatus = {
   vector_store: string;
   collection: string;
   milvus_status: string;
-  reranker_enabled: boolean;
-  reranker_model: string | null;
-  reranker_status: string;
   ready: boolean;
 };
 
@@ -132,8 +135,8 @@ export const api = {
   reviewQuestions: () => request<ReviewQuestion[]>("/api/review-questions"),
   resolveReview: (id: number, payload: { answer: string; title: string; category: string; keywords: string[] }) =>
     request<ReviewQuestion>(`/api/review-questions/${id}/resolve`, { method: "POST", body: JSON.stringify(payload) }),
-  demoOrders: () => request<DemoOrder[]>("/api/demo/orders"),
-  demoRefunds: () => request<DemoRefund[]>("/api/demo/refunds"),
+  demoOrders: (customerId: string) => request<DemoOrder[]>(`/api/demo/orders?customer_id=${encodeURIComponent(customerId)}`),
+  demoRefunds: (customerId: string) => request<DemoRefund[]>(`/api/demo/refunds?customer_id=${encodeURIComponent(customerId)}`),
   catalogProducts: () => request<Product[]>("/api/catalog/products"),
   ragStatus: () => request<RagStatus>("/api/rag/status"),
 };

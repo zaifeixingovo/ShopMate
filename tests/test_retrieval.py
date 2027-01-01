@@ -56,8 +56,6 @@ def test_no_matching_evidence_returns_no_hits():
     assert hybrid_search("火星天气怎样", [entry]) == []
 
 
-
-
 def test_knowledge_chunking_has_overlap_and_keeps_all_source_text():
     text = "第一条规则说明。" + "第二条规则内容，" * 100 + "第三条规则结尾。"
     chunks = split_knowledge_chunks(text, max_chars=120, overlap=24)
@@ -65,33 +63,6 @@ def test_knowledge_chunking_has_overlap_and_keeps_all_source_text():
     assert all(len(chunk) <= 145 for chunk in chunks)
     assert "第一条规则说明。" in chunks[0]
     assert "第三条规则结尾。" in chunks[-1]
-
-
-def test_cross_encoder_second_stage_reranks_rrf_candidates_when_scores_exist():
-    first = KnowledgeEntry(
-        id=21,
-        title="配送政策",
-        category="物流",
-        content="订单运输时效和快递费用说明。",
-        keywords=["邮费", "物流"],
-        enabled=True,
-    )
-    second = KnowledgeEntry(
-        id=22,
-        title="退货政策",
-        category="售后",
-        content="签收后7天内可申请退货，商品需保持完好。",
-        keywords=["退货", "售后"],
-        enabled=True,
-    )
-    hits = hybrid_search(
-        "签收后还能寄回去吗",
-        [first, second],
-        semantic_ranking=[(0, 0.61), (1, 0.59)],
-        rerank_scores={0: -3.1, 1: 5.4},
-    )
-    assert hits[0].entry.id == second.id
-    assert hits[0].rerank_score == 5.4
 
 
 def test_semantic_rank_is_fused_and_can_recover_a_paraphrased_policy():

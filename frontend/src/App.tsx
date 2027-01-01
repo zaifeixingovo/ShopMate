@@ -53,15 +53,13 @@ function App() {
   const initializingSession = useRef(false);
 
   const reloadWorkspace = useCallback(async () => {
-    const [nextConfig, nextSessions, nextKnowledge, nextQuestions, nextOrders, nextRefunds, nextProducts, nextRagStatus] = await Promise.all([
-      api.config(), api.sessions(), api.knowledge(), api.reviewQuestions(), api.demoOrders(), api.demoRefunds(), api.catalogProducts(), api.ragStatus(),
+    const [nextConfig, nextSessions, nextKnowledge, nextQuestions, nextProducts, nextRagStatus] = await Promise.all([
+      api.config(), api.sessions(), api.knowledge(), api.reviewQuestions(), api.catalogProducts(), api.ragStatus(),
     ]);
     setConfig(nextConfig);
     setSessions(nextSessions);
     setKnowledge(nextKnowledge);
     setQuestions(nextQuestions);
-    setOrders(nextOrders);
-    setRefunds(nextRefunds);
     setProducts(nextProducts);
     setRagStatus(nextRagStatus);
     if (nextSessions.length) setActiveSession((current) => current || nextSessions[0].id);
@@ -76,6 +74,17 @@ function App() {
       }
     }
   }, []);
+
+  useEffect(() => {
+    const customerId = sessions.find((item) => item.id === activeSession)?.customer_id;
+    if (!customerId) return;
+    void Promise.all([api.demoOrders(customerId), api.demoRefunds(customerId)])
+      .then(([nextOrders, nextRefunds]) => {
+        setOrders(nextOrders);
+        setRefunds(nextRefunds);
+      })
+      .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "读取当前账户订单失败"));
+  }, [activeSession, sessions]);
 
   useEffect(() => {
     void reloadWorkspace().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "服务连接失败"));
@@ -227,7 +236,7 @@ function App() {
         <header className="topbar">
           <div className="breadcrumbs"><span>ShopMate</span><span className="crumb-separator">/</span><strong>{activeTitle}</strong></div>
           <div className="topbar-right">
-            <span className={`environment-pill ${ragStatus?.ready ? "model-active" : ""}`} title={ragStatus?.ready ? `Ollama BGE-M3 + Milvus Lite 已就绪；重排器：${ragStatus.reranker_status}` : "向量检索暂不可用，将使用关键词检索"}><span />{ragStatus?.ready ? ragStatus.reranker_status === "loaded" ? "RAG · BGE-M3 + Reranker" : "Milvus RAG · BGE-M3" : "RAG 降级 · BM25"}</span>
+            <span className={`environment-pill ${ragStatus?.ready ? "model-active" : ""}`} title={ragStatus?.ready ? "BM25 + Ollama BGE-M3 + standalone Milvus 已就绪" : "Milvus/BGE-M3 向量检索暂不可用，将使用 BM25"}><span />{ragStatus?.ready ? "RAG · BM25 + BGE-M3" : "RAG 降级 · BM25"}</span>
             {config?.model_enabled && <span className="environment-pill model-active"><span />{config.model}</span>}
             <button className="icon-button" onClick={() => void reloadWorkspace().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "刷新服务状态失败"))} title="刷新服务状态" aria-label="刷新服务状态"><Activity size={17} /></button>
             <a className="icon-button" href="/docs" target="_blank" rel="noreferrer" title="打开 API 文档" aria-label="打开 API 文档"><Settings2 size={17} /></a>
@@ -314,7 +323,7 @@ function App() {
         {view === "catalog" && <ProductCatalogView products={products} />}
         {view === "review" && <ReviewView questions={questions} onReload={() => void reloadWorkspace()} />}
       </main>
-      {selectedSource && <div className="drawer-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelectedSource(null); }}><aside className="source-drawer"><header><div><span className="section-kicker">{selectedSource.source_type === "product" ? "DEMO STORE CATALOG" : "KNOWLEDGE SOURCE"}</span><h2>引用依据</h2></div><button className="icon-button" onClick={() => setSelectedSource(null)} aria-label="关闭"><X size={18} /></button></header><div className="source-detail"><span className="source-category">{selectedSource.category}</span><h3>{selectedSource.title}</h3><p>{selectedSource.excerpt}</p>{selectedSource.source_type !== "product" && <><div className="source-score"><span>RAG 证据置信提示</span><strong>{Math.round(selectedSource.confidence * 100)}%</strong></div><small>由 BGE-M3 语义相似度、BM25、字符 n-gram 与 RRF 排名合成；不是经过校准的概率。</small></>}</div></aside></div>}
+      {selectedSource && <div className="drawer-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelectedSource(null); }}><aside className="source-drawer"><header><div><span className="section-kicker">{selectedSource.source_type === "product" ? "STORE CATALOG" : "KNOWLEDGE SOURCE"}</span><h2>引用依据</h2></div><button className="icon-button" onClick={() => setSelectedSource(null)} aria-label="关闭"><X size={18} /></button></header><div className="source-detail"><span className="source-category">{selectedSource.category}</span><h3>{selectedSource.title}</h3><p>{selectedSource.excerpt}</p>{selectedSource.source_type !== "product" && <><div className="source-score"><span>RAG 证据置信提示</span><strong>{Math.round(selectedSource.confidence * 100)}%</strong></div><small>由 BM25 与 BGE-M3 语义向量检索通过 RRF 排名合成；不是经过校准的概率。</small></>}</div></aside></div>}
     </div>
   );
 }

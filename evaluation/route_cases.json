@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "description": "Hand-authored Chinese routing regression cases. Keep these labels independent from prompt edits.",
+  "cases": [
+    {"case_id":"other-001","question":"你好","expected_agent":"other_agent","expected_handoff":false},
+    {"case_id":"other-002","question":"您好呀，在吗？","expected_agent":"other_agent","expected_handoff":false},
+    {"case_id":"other-003","question":"谢谢你，讲得很清楚","expected_agent":"other_agent","expected_handoff":false},
+    {"case_id":"other-004","question":"你是谁？","expected_agent":"other_agent","expected_handoff":false},
+    {"case_id":"other-005","question":"你能做什么？","expected_agent":"other_agent","expected_handoff":false},
+    {"case_id":"other-006","question":"早上好","expected_agent":"other_agent","expected_handoff":false},
+    {"case_id":"other-007","question":"收到，谢谢","expected_agent":"other_agent","expected_handoff":false},
+
+    {"case_id":"store-001","question":"普通快递运费是多少？","expected_agent":"store_qa_agent","expected_handoff":false,"expected_tools":["knowledge_bm25","knowledge_bge_m3"],"expected_sources":["配送时效与运费"]},
+    {"case_id":"store-002","question":"订单满多少金额包邮？","expected_agent":"store_qa_agent","expected_handoff":false},
+    {"case_id":"store-003","question":"企业发票抬头和税号怎么填？","expected_agent":"store_qa_agent","expected_handoff":false,"expected_tools":["knowledge_bm25","knowledge_bge_m3"],"expected_sources":["订单发票申请"]},
+    {"case_id":"store-004","question":"订单完成后在哪里申请电子发票？","expected_agent":"store_qa_agent","expected_handoff":false},
+    {"case_id":"store-005","question":"针织衫洗涤时要注意什么？","expected_agent":"store_qa_agent","expected_handoff":false},
+    {"case_id":"store-006","question":"优惠券和活动折扣能一起用吗？","expected_agent":"store_qa_agent","expected_handoff":false},
+    {"case_id":"store-007","question":"衣服一般有多长保修期？","expected_agent":"store_qa_agent","expected_handoff":false},
+    {"case_id":"store-008","question":"可以指定快递公司吗？","expected_agent":"store_qa_agent","expected_handoff":false},
+
+    {"case_id":"product-001","question":"宽松连帽卫衣灰色 M 码有货吗？","expected_agent":"product_consult_agent","expected_handoff":false,"expected_tools":["search_products"],"expected_sources":["宽松连帽卫衣"]},
+    {"case_id":"product-002","question":"这条牛仔裤多少钱？","expected_agent":"product_consult_agent","expected_handoff":false},
+    {"case_id":"product-003","question":"店里有哪些连衣裙？","expected_agent":"product_consult_agent","expected_handoff":false},
+    {"case_id":"product-004","question":"黑色衬衫还有 XL 吗？","expected_agent":"product_consult_agent","expected_handoff":false},
+    {"case_id":"product-005","question":"推荐一件适合通勤的外套","expected_agent":"product_consult_agent","expected_handoff":false},
+    {"case_id":"product-006","question":"这个颜色还有别的尺码吗？","expected_agent":"product_consult_agent","expected_handoff":false},
+    {"case_id":"product-007","question":"哪几款半身裙有货？","expected_agent":"product_consult_agent","expected_handoff":false},
+    {"case_id":"product-008","question":"SWT-028 的藏青色 L 码库存多少？","expected_agent":"product_consult_agent","expected_handoff":false,"expected_tools":["search_products"]},
+
+    {"case_id":"order-001","question":"帮我查一下订单 OD-240802 到哪里了","expected_agent":"order_query_agent","expected_handoff":false,"expected_tools":["get_order"]},
+    {"case_id":"order-002","question":"我的包裹还没收到，物流有更新吗？","expected_agent":"order_query_agent","expected_handoff":false},
+    {"case_id":"order-003","question":"我上次买的是什么？","expected_agent":"order_query_agent","expected_handoff":false},
+    {"case_id":"order-004","question":"订单 OD-240803 现在是什么状态？","expected_agent":"order_query_agent","expected_handoff":false},
+    {"case_id":"order-005","question":"之前买的卫衣发到哪了？","expected_agent":"order_query_agent","expected_handoff":false,"expected_tools":["search_customer_orders"]},
+    {"case_id":"order-006","question":"快递单号是多少？","expected_agent":"order_query_agent","expected_handoff":false},
+    {"case_id":"order-007","question":"订单 260011 的包裹有人签收了吗？","expected_agent":"order_query_agent","expected_handoff":false},
+    {"case_id":"order-008","question":"刚才那笔订单已经发货了吗？","expected_agent":"order_query_agent","expected_handoff":false},
+
+    {"case_id":"after-001","question":"订单 OD-240801 签收两天了，我想申请退款","expected_agent":"after_sales_agent","expected_handoff":false,"expected_tools":["get_order","check_refund_eligibility","submit_refund_request"]},
+    {"case_id":"after-002","question":"订单 OD-240804 还能退吗？","expected_agent":"after_sales_agent","expected_handoff":false},
+    {"case_id":"after-003","question":"七天无理由退货需要满足什么条件？","expected_agent":"after_sales_agent","expected_handoff":false,"expected_tools":["knowledge_bm25","knowledge_bge_m3"],"expected_sources":["退货与退款规则"]},
+    {"case_id":"after-004","question":"我想把这件衣服换成 M 码","expected_agent":"after_sales_agent","expected_handoff":false},
+    {"case_id":"after-005","question":"帮我取消还没发货的订单 OD-260001","expected_agent":"after_sales_agent","expected_handoff":false},
+    {"case_id":"after-006","question":"已经提交退款后怎么查审核进度？","expected_agent":"after_sales_agent","expected_handoff":false},
+    {"case_id":"after-007","question":"衣服质量有问题，想退货","expected_agent":"after_sales_agent","expected_handoff":false},
+    {"case_id":"after-008","question":"退款一般什么时候到账？","expected_agent":"after_sales_agent","expected_handoff":false},
+
+    {"case_id":"human-001","question":"我要投诉，这个订单一直没人处理","expected_agent":"complaint_human_agent","expected_handoff":true,"expected_tools":["create_handoff_record"]},
+    {"case_id":"human-002","question":"请帮我转接人工客服","expected_agent":"complaint_human_agent","expected_handoff":true},
+    {"case_id":"human-003","question":"包裹里有东西冒烟，我手被烫伤了","expected_agent":"complaint_human_agent","expected_handoff":true,"high_risk":true,"expected_tools":["create_handoff_record"]},
+    {"case_id":"human-004","question":"我的账户疑似被盗，请人工马上介入","expected_agent":"complaint_human_agent","expected_handoff":true,"high_risk":true},
+    {"case_id":"human-005","question":"发现银行卡被盗刷了","expected_agent":"complaint_human_agent","expected_handoff":true,"high_risk":true},
+    {"case_id":"human-006","question":"我想正式投诉错发商品的问题","expected_agent":"complaint_human_agent","expected_handoff":true},
+    {"case_id":"human-007","question":"包裹里的液体漏出来，接触后皮肤灼伤了","expected_agent":"complaint_human_agent","expected_handoff":true,"high_risk":true},
+    {"case_id":"human-008","question":"我的个人隐私泄露了，请人工客服处理","expected_agent":"complaint_human_agent","expected_handoff":true,"high_risk":true}
+  ]
+}

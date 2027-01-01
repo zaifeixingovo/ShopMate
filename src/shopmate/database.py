@@ -22,6 +22,7 @@ engine = create_engine(
     pool_pre_ping=not _url.startswith("sqlite"),
 )
 if _url.startswith("sqlite"):
+
     @event.listens_for(engine, "connect")
     def _enable_sqlite_foreign_keys(connection, _record) -> None:
         cursor = connection.cursor()

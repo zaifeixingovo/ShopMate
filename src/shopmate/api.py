@@ -39,7 +39,7 @@ from .schemas import (
     SessionRead,
 )
 from .seed import initialize_database
-from .workflow import execute_support_turn
+from .workflow import _manage_context, execute_support_turn
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
 logger = logging.getLogger("shopmate.api")
@@ -50,10 +50,15 @@ async def lifespan(_: FastAPI):
     initialize_database()
     try:
         with SessionLocal() as session:
-            entries = list(session.scalars(select(KnowledgeEntry).where(KnowledgeEntry.enabled.is_(True))))
+            entries = list(
+                session.scalars(select(KnowledgeEntry).where(KnowledgeEntry.enabled.is_(True)))
+            )
             rag_store.synchronize(entries)
     except Exception:
-        logger.warning("Local semantic index could not be initialized; lexical retrieval remains available", exc_info=True)
+        logger.warning(
+            "Local semantic index could not be initialized; lexical retrieval remains available",
+            exc_info=True,
+        )
     yield
 
 
@@ -72,7 +77,9 @@ app.add_middleware(
 )
 
 
-def _session_read(session: SupportSession, open_review_sessions: set[str] | None = None) -> SessionRead:
+def _session_read(
+    session: SupportSession, open_review_sessions: set[str] | None = None
+) -> SessionRead:
     latest = session.messages[-1] if session.messages else None
     needs_attention = bool(
         latest
@@ -125,14 +132,18 @@ def list_sessions(
         .order_by(desc(SupportSession.updated_at))
     ).all()
     session_ids = [row.id for row in rows]
-    open_review_sessions = set(
-        session.scalars(
-            select(ReviewQuestion.session_id).where(
-                ReviewQuestion.status == "open",
-                ReviewQuestion.session_id.in_(session_ids),
-            )
-        ).all()
-    ) if session_ids else set()
+    open_review_sessions = (
+        set(
+            session.scalars(
+                select(ReviewQuestion.session_id).where(
+                    ReviewQuestion.status == "open",
+                    ReviewQuestion.session_id.in_(session_ids),
+                )
+            ).all()
+        )
+        if session_ids
+        else set()
+    )
     items = [_session_read(row, open_review_sessions) for row in rows]
     if needs_attention is not None:
         items = [item for item in items if item.needs_attention is needs_attention]
@@ -190,9 +201,7 @@ def send_agent_message(
 
     messages = list(
         session.scalars(
-            select(ChatMessage)
-            .where(ChatMessage.session_id == session_id)
-            .order_by(ChatMessage.id)
+            select(ChatMessage).where(ChatMessage.session_id == session_id).order_by(ChatMessage.id)
         )
     )
     handoff_indices = [
@@ -254,10 +263,32 @@ async def send_message(
     question = payload.content.strip()
     if not question:
         raise HTTPException(status_code=422, detail="消息不能为空")
-    history = [
-        {"role": item.role, "content": item.content, "metadata_json": item.metadata_json}
-        for item in conversation.messages[-40:]
-    ]
+    last_summary_message_id = conversation.context_summary_through_message_id or 0
+    history = (
+        [{"role": "summary", "content": conversation.context_summary}]
+        if conversation.context_summary
+        else []
+    )
+    new_context_messages = list(
+        session.scalars(
+            select(ChatMessage)
+            .where(
+                ChatMessage.session_id == session_id,
+                ChatMessage.id > last_summary_message_id,
+            )
+            .order_by(ChatMessage.id.desc())
+            .limit(40)
+        )
+    )
+    history.extend(
+        {
+            "id": item.id,
+            "role": item.role,
+            "content": item.content,
+            "metadata_json": item.metadata_json,
+        }
+        for item in reversed(new_context_messages)
+    )
     user_message = ChatMessage(session_id=session_id, role="user", content=question)
     session.add(user_message)
     if conversation.title == "新对话":
@@ -274,7 +305,9 @@ async def send_message(
         try:
             loop.call_soon_threadsafe(events.put_nowait, (event, data))
         except RuntimeError:
-            logger.info("SSE client disconnected trace_id=%s; worker continues to persist", trace_id)
+            logger.info(
+                "SSE client disconnected trace_id=%s; worker continues to persist", trace_id
+            )
 
     def run_agent_turn() -> None:
         result: dict
@@ -303,6 +336,7 @@ async def send_message(
                         "awaiting_order_number": result["awaiting_order_number"],
                         "awaiting_intent": result["awaiting_intent"],
                         "trace_id": trace_id,
+                        "tool_calls": result.get("tool_calls", []),
                     },
                 )
                 agent_session.add(assistant_message)
@@ -319,6 +353,40 @@ async def send_message(
                         )
                     )
                 stored_message_id = assistant_message.id
+                if support_session:
+                    context_items = [
+                        *history,
+                        {
+                            "id": user_message.id,
+                            "role": "user",
+                            "content": question,
+                            "metadata_json": {},
+                        },
+                        {
+                            "id": assistant_message.id,
+                            "role": "assistant",
+                            "content": assistant_message.content,
+                            "metadata_json": assistant_message.metadata_json,
+                        },
+                    ]
+                    compacted = _manage_context(context_items)
+                    summary = next(
+                        (item for item in compacted if item.get("role") == "summary"), None
+                    )
+                    if summary:
+                        compacted_raw_count = max(
+                            0,
+                            len([item for item in context_items if item.get("role") != "summary"])
+                            - 8,
+                        )
+                        if compacted_raw_count:
+                            raw_context = [
+                                item for item in context_items if item.get("role") != "summary"
+                            ]
+                            support_session.context_summary = summary["content"]
+                            support_session.context_summary_through_message_id = raw_context[
+                                compacted_raw_count - 1
+                            ].get("id", last_summary_message_id)
                 persisted = {
                     **result,
                     "message_id": stored_message_id,
@@ -390,6 +458,7 @@ async def send_message(
                 "awaiting_intent": result["awaiting_intent"],
                 "confidence": result["confidence"],
                 "trace_id": trace_id,
+                "tool_calls": result.get("tool_calls", []),
             },
         )
 
@@ -443,7 +512,9 @@ def list_catalog_products(session: Session = Depends(get_session)) -> list[DemoP
 
 
 @app.post("/api/knowledge", response_model=KnowledgeRead, status_code=status.HTTP_201_CREATED)
-def create_knowledge(payload: KnowledgeCreate, session: Session = Depends(get_session)) -> KnowledgeEntry:
+def create_knowledge(
+    payload: KnowledgeCreate, session: Session = Depends(get_session)
+) -> KnowledgeEntry:
     row = KnowledgeEntry(**payload.model_dump())
     session.add(row)
     session.commit()
@@ -518,28 +589,45 @@ def resolve_review_question(
 
 
 @app.get("/api/demo/orders")
-def list_demo_orders() -> list[dict]:
+def list_demo_orders(
+    customer_id: str = Query(default="demo-customer", min_length=1, max_length=80),
+) -> list[dict]:
     from .database import SessionLocal
     from .models import DemoOrder
 
     with SessionLocal() as session:
-        orders = session.scalars(select(DemoOrder).order_by(DemoOrder.id)).all()
+        orders = session.scalars(
+            select(DemoOrder)
+            .where(DemoOrder.customer_id == customer_id)
+            .order_by(desc(DemoOrder.placed_at))
+        ).all()
         return [
             {
                 "id": order.id,
+                "customer_id": order.customer_id,
                 "item_name": order.item_name,
+                "product_sku": order.product_sku,
+                "color": order.color,
+                "size": order.size,
+                "quantity": order.quantity,
                 "status": order.status,
                 "amount": order.amount,
                 "tracking_number": order.tracking_number,
+                "tracking_events": order.tracking_events or [],
             }
             for order in orders
         ]
 
 
 @app.get("/api/demo/refunds")
-def list_demo_refunds(session: Session = Depends(get_session)) -> list[dict]:
+def list_demo_refunds(
+    customer_id: str = Query(default="demo-customer", min_length=1, max_length=80),
+    session: Session = Depends(get_session),
+) -> list[dict]:
     records = session.scalars(
-        select(DemoRefundRequest).order_by(desc(DemoRefundRequest.created_at))
+        select(DemoRefundRequest)
+        .where(DemoRefundRequest.customer_id == customer_id)
+        .order_by(desc(DemoRefundRequest.created_at))
     ).all()
     return [
         {

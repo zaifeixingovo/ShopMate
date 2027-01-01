@@ -5,20 +5,21 @@ ShopMate is a standalone e-commerce support-agent workbench. It combines source-
 ## What works
 
 - **Customer inbox:** create, search, reopen, and delete persisted conversations; stream assistant replies over Server-Sent Events (SSE).
-- **Evidence-backed RAG:** seed 22 editable store policies, chunk enabled articles with overlap, embed them using local Ollama `bge-m3`, retrieve semantic neighbors from persistent Milvus Lite, and fuse vector, BM25, character n-gram TF-IDF, and MCP policy-search rankings with RRF. An optional FastEmbed `BAAI/bge-reranker-v2-m3-int8` cross-encoder reranks fused candidates when its local model is installed and enabled.
-- **Intent and evidence gates:** classify nine fine intents into five domain-agent routes (small talk, product, order, policy, human handoff). LangGraph controls state and execution order; product, order, policy, and human agents use bounded ReAct loops to choose tools and compose replies from results. Before policy generation, lexical/vector confidence gates send unsupported questions to human review.
-- **Conversation state:** keep the latest eight turns verbatim and compact up to 32 older turns into an extractive summary. Order lookup can pause for an order number and resume from the saved intent when the customer replies.
+- **Evidence-backed RAG:** seed editable store policies, chunk enabled articles with overlap, embed them using local Ollama `bge-m3`, retrieve semantic neighbors from standalone Milvus, and fuse exactly two knowledge retrieval paths: BM25 and BGE-M3 dense-vector search, using RRF. Product and order database tools are separate business lookups, not additional knowledge-retrieval paths.
+- **Six domain routes:** map fine-grained intents to `other_agent`, `store_qa_agent`, `product_consult_agent`, `order_query_agent`, `after_sales_agent`, and `complaint_human_agent`. The router selects a domain; each domain agent uses bounded tool calls and current context to decide what to query.
+- **Conversation state:** keep the latest eight messages verbatim and persist a bounded extractive summary for older turns on the support session. Order lookup can pause for an order number and resume from the saved intent; summaries prioritize order IDs and user facts while requiring tools to re-check mutable facts.
 - **Request tracing:** assign a local trace ID to each streamed turn and store it with the conversation record for debugging.
 - **Optional LLM observability:** attach the Langfuse LangChain callback to each LangGraph turn when both Langfuse keys are configured; the trace ID is included as trace metadata.
 - **Evidence-aware handoff:** when the knowledge base cannot support an answer, or a product cannot be found in the catalog, the assistant declines to guess and creates a human follow-up item. Explicit human requests, complaints, and urgent safety, security, or financial-risk cases use the same handoff path.
 - **Human reply loop:** after a handoff, the staff workbench exposes a manual reply composer in that session. Replies are saved as human-agent messages and close the pending follow-up item; they are not silently added to the FAQ.
-- **Demo store catalog:** seed 24 clothing and accessory items with SKU, price, description, color/size variants, and per-variant stock. Product questions use catalog records; unknown products ask for clarification. The API and UI make clear these records are simulated and are not connected to a real shop.
-- **Order tools and conversation context:** domain agents use local MCP tools for product/variant search, item-specific order search, order lookup, policy article search, refund eligibility, simulated refund records, and human-review ticket creation. A product hint such as “卫衣” searches matching customer orders instead of silently selecting an unrelated recent order. General order lookups ask for an order number when no item or order clue matches. The refund tool records demo success only and never contacts a payment provider.
+- **Store data:** seed 60 clothing/accessory SKUs with color/size variants and per-variant inventory, plus more than 300 customer-scoped orders containing product SKU, quantity, color, size, lifecycle status and tracking events. Product and order records are served as store facts to agents; the model is not prompted to answer with fixed sample templates.
+- **Order and after-sales tools:** domain agents use MCP tools for product/variant search, item-specific order search, order detail/recent-order lookup, refund eligibility, refund-request registration, and human-review ticket creation. A product hint such as “卫衣” searches matching customer orders instead of silently selecting an unrelated recent order. Refund registration is idempotent and reports “application recorded / pending review”; it never claims approval or settlement.
 - **Knowledge operations:** add, edit, enable/disable, and delete articles.
 - **Human-review flywheel:** write an approved answer to the knowledge base and close its review item in one API action.
 - **LLM orchestration:** set `DEEPSEEK_API_KEY` to enable DeepSeek Flash for intent understanding and bounded ReAct tool calls. Agents select MCP/RAG tools from the current question and conversation, then phrase replies from returned evidence. Database records remain the source of truth for prices, stock, orders, and refund eligibility. Without a configured model, deterministic grounded fallbacks remain available.
 - **Persistence and deployment:** SQLite for local development; PostgreSQL 16 and Docker Compose for a self-contained deployment. The UI runs behind Nginx and proxies API/SSE requests.
 - **Schema and quality:** Alembic migrations, pytest workflow/retrieval/API coverage, Ruff checks, TypeScript production build, and GitHub Actions CI.
+- **Routing and evaluation:** `evaluation/route_cases.json` labels 47 routing, escalation and high-risk cases; `scripts/evaluate_routes.py` reports per-route Precision/Recall/F1, route accuracy, handoff precision/recall, high-risk handoff recall and required-tool Precision/Recall. The labeled set is a regression baseline, not live-customer performance.
 
 ## Architecture
 
@@ -29,12 +30,12 @@ React + TypeScript UI
   ├── demo clothing catalog ────┤
   └── human follow-up queue ────┤
                                ├── LangGraph router + domain agent nodes
-                               │     ├── router → product / order / policy / small-talk / human agent
+                               │     ├── router → other / store-QA / product / order / after-sales / complaint-human
                                │     ├── ReAct loop: DeepSeek tool choice ↔ MCP stdio tools
-                               │     │      └── product variants, item/order search, policies, refund simulation, handoff
+                               │     │      └── product variants, item/order search, policies, refund request, handoff
                                │     ├── optional DeepSeek Flash: classify intent / phrase grounded answer
-                               │     ├── knowledge → chunk → Ollama BGE-M3 → Milvus Lite
-                               │     │              + BM25 + char n-gram → RRF → optional BGE cross-encoder
+                               │     ├── knowledge → chunk → Ollama BGE-M3 → standalone Milvus
+                               │     │              + BM25 + BGE-M3 dense vectors → RRF (two paths only)
                                │     └── missing evidence / human request / complaint / high risk → handoff
                                ├── manual agent reply → conversation history + close handoff ticket
                                └── SQLAlchemy ── SQLite or PostgreSQL
@@ -58,22 +59,19 @@ Pull the local semantic embedding model in WSL:
 ollama pull bge-m3
 ```
 
-The project environment installs PyMilvus with Milvus Lite. Its persistent local index is stored at `runtime/milvus/shopmate.db`. Check `/api/rag/status` to confirm Ollama, BGE-M3, and the Milvus collection are ready. If Ollama is unavailable, the agent logs a warning and falls back to BM25 plus character n-gram retrieval; it still hands off when those sources do not support an answer.
-
-The cross-encoder is opt-in. When Hugging Face model downloads are available, enable it and cache the quantized model locally:
+ShopMate connects to standalone Milvus; it does not use Milvus Lite. For native WSL development, start Milvus, etcd and MinIO through Docker Compose, then keep `MILVUS_URI=http://127.0.0.1:19530` in `.env`:
 
 ```bash
-export RERANKER_ENABLED=true
-python scripts/pull_reranker.py
+docker compose up -d milvus
 ```
 
-The reranker is disabled by default and the workflow continues to use RRF/confidence ordering if it is off or cannot load.
+In the Compose application the API uses `http://milvus:19530` on the private service network. Check `/api/rag/status` to confirm Ollama, BGE-M3, and the Milvus collection are ready. When Ollama is unavailable, retrieval falls back to BM25; the agent still hands off when available evidence does not support an answer.
 
 Langfuse is optional. Install its callback dependencies with `python -m pip install -e '.[observability]'`, then set `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, and `LANGFUSE_HOST` in the local `.env`. `LANGFUSE_BASE_URL` is also accepted for compatibility. Configured traces may include prompts and model responses, so avoid sending personal or other sensitive customer data.
 
 The product, order, policy, refund, and handoff tools are exposed as an MCP server over local stdio and invoked by their corresponding LangGraph domain-agent nodes. The API starts the MCP tool process on demand; no additional network port or real store credentials are required. Refund simulation writes a local audit row and always tells the customer that no real payment changed.
 
-The `shopmate` environment installs Python 3.11, Node.js 22, backend libraries, and frontend build tools from conda-forge; `nodefaults` avoids Conda's Anaconda default channels. It uses SQLite locally, so no database server is needed for development.
+The `shopmate` environment installs Python 3.11, Node.js 22, backend libraries, and frontend build tools from conda-forge; `nodefaults` avoids Conda's Anaconda default channels. SQLite is used for local application records, while standalone Milvus runs in Docker Compose for BGE-M3 vectors.
 
 Start the API from the project root:
 
@@ -99,7 +97,7 @@ Copy `.env.example` to `.env`, set `DEEPSEEK_API_KEY` if needed, and start the a
 docker compose up --build
 ```
 
-Open <http://localhost:8080>. Compose starts a private Ollama service, pulls `bge-m3`, and persists Ollama model data, Milvus Lite index data, and Postgres data in named volumes. Set a strong `POSTGRES_PASSWORD` before a shared deployment. Keep the API behind a trusted network/reverse proxy: this initial workbench has no user login or role-based access control and is intended for local development or a protected demo network, not direct public exposure.
+Open <http://localhost:8080>. Compose starts a private Ollama service, pulls `bge-m3`, and persists Ollama, standalone Milvus, etcd, MinIO, and PostgreSQL data in named volumes. Milvus is bound to localhost on port 19530 by default. Set strong `POSTGRES_PASSWORD`, `MINIO_ROOT_USER`, and `MINIO_ROOT_PASSWORD` values before shared deployment. Keep the API behind a trusted network/reverse proxy: this workbench has no user login or role-based access control and is intended for local development or a protected network, not direct public exposure.
 
 ## Example flows
 
@@ -132,7 +130,7 @@ The tests cover Chinese tokenization, semantic plus lexical RRF ranking, disable
 
 ## Deliberate scope and current limits
 
-- Semantic retrieval uses local BGE-M3 embeddings and Milvus Lite, fused with BM25 and character n-gram TF-IDF; a quantized BGE cross-encoder is an opt-in second-stage reranker. No measured Recall@K benchmark is claimed until an adjudicated dataset is evaluated.
+- Semantic retrieval uses local BGE-M3 embeddings stored in standalone Milvus, fused only with BM25 through RRF. No measured retrieval benchmark is claimed until an adjudicated support knowledge set is evaluated.
 - Demo order lookup and refund guidance are read-only. There is no real refund execution, external order API, customer identity verification, or live human-agent transport.
 - When DeepSeek is configured, answer text streams from the model token-by-token through SSE while the worker persists the completed turn. Local mode streams its deterministic, source-grounded answer in short chunks.
 - MCP integration, authentication/RBAC, rate limiting, external observability, and production secrets management remain future work.

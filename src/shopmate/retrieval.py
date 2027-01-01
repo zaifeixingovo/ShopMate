@@ -38,35 +38,19 @@ def _rank_bm25(query: str, documents: list[str]) -> list[int]:
             frequency = frequencies[term]
             if not frequency:
                 continue
-            inverse = math.log(1 + (len(documents) - document_frequency[term] + 0.5) / (document_frequency[term] + 0.5))
+            inverse = math.log(
+                1
+                + (len(documents) - document_frequency[term] + 0.5)
+                / (document_frequency[term] + 0.5)
+            )
             denominator = frequency + 1.5 * (1 - 0.75 + 0.75 * len(terms) / max(average_length, 1))
             score += inverse * frequency * 2.5 / denominator
         scores.append((index, score))
-    return [index for index, score in sorted(scores, key=lambda item: item[1], reverse=True) if score > 0]
-
-
-def _rank_character_tfidf(query: str, documents: list[str]) -> list[int]:
-    query_tokens = Counter(tokenize(query))
-    document_tokens = [Counter(tokenize(document)) for document in documents]
-    if not query_tokens or not documents:
-        return []
-    document_frequency = Counter(term for vector in document_tokens for term in vector)
-
-    def weighted(vector: Counter[str]) -> dict[str, float]:
-        return {
-            term: (1 + math.log(count)) * (1 + math.log((len(documents) + 1) / (document_frequency[term] + 1)))
-            for term, count in vector.items()
-        }
-
-    qv = weighted(query_tokens)
-    qnorm = math.sqrt(sum(value * value for value in qv.values())) or 1.0
-    ranked: list[tuple[int, float]] = []
-    for index, vector in enumerate(document_tokens):
-        dv = weighted(vector)
-        dnorm = math.sqrt(sum(value * value for value in dv.values())) or 1.0
-        score = sum(value * dv.get(term, 0.0) for term, value in qv.items()) / (qnorm * dnorm)
-        ranked.append((index, score))
-    return [index for index, score in sorted(ranked, key=lambda item: item[1], reverse=True) if score > 0]
+    return [
+        index
+        for index, score in sorted(scores, key=lambda item: item[1], reverse=True)
+        if score > 0
+    ]
 
 
 @dataclass(frozen=True)
@@ -74,7 +58,6 @@ class RetrievalHit:
     entry: KnowledgeEntry
     score: float
     confidence: float
-    rerank_score: float | None = None
 
 
 def hybrid_search(
@@ -82,21 +65,18 @@ def hybrid_search(
     entries: list[KnowledgeEntry],
     limit: int = 4,
     semantic_ranking: list[tuple[int, float]] | None = None,
-    external_ranking: list[int] | None = None,
-    rerank_scores: dict[int, float] | None = None,
 ) -> list[RetrievalHit]:
     active = [entry for entry in entries if entry.enabled]
     if not active:
         return []
-    documents = [" ".join([entry.title, entry.category, entry.content, *entry.keywords]) for entry in active]
+    documents = [
+        " ".join([entry.title, entry.category, entry.content, *entry.keywords]) for entry in active
+    ]
     lexical = _rank_bm25(query, documents)
-    character = _rank_character_tfidf(query, documents)
     rrf: dict[int, float] = {}
-    rankings = [lexical, character]
+    rankings = [lexical]
     if semantic_ranking:
         rankings.append([index for index, _ in semantic_ranking])
-    if external_ranking:
-        rankings.append(external_ranking)
     for ranking in rankings:
         for rank, index in enumerate(ranking, start=1):
             rrf[index] = rrf.get(index, 0.0) + 1.0 / (60 + rank)
@@ -107,7 +87,6 @@ def hybrid_search(
     query_size = max(len(query_terms), 1)
     rrf_scale = max(1, len(rankings)) / 61
     semantic_scores = dict(semantic_ranking or [])
-    rerank_scores = rerank_scores or {}
     hits: list[RetrievalHit] = []
     for index in ordered:
         document_terms = set(tokenize(documents[index]))
@@ -123,17 +102,7 @@ def hybrid_search(
                 entry=active[index],
                 score=rrf[index],
                 confidence=confidence,
-                rerank_score=rerank_scores.get(index),
             )
         )
-    reranked = [hit for hit in hits if hit.score > 0]
-    reranked.sort(
-        key=lambda hit: (
-            hit.rerank_score is not None,
-            hit.rerank_score if hit.rerank_score is not None else hit.confidence,
-            hit.confidence,
-            hit.score,
-        ),
-        reverse=True,
-    )
-    return reranked
+    hits.sort(key=lambda hit: (hit.confidence, hit.score), reverse=True)
+    return hits

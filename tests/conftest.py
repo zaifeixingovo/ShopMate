@@ -13,8 +13,8 @@ os.environ["LANGFUSE_SECRET_KEY"] = ""
 os.environ["LANGFUSE_HOST"] = ""
 os.environ["LANGFUSE_BASE_URL"] = ""
 os.environ["OLLAMA_BASE_URL"] = "http://127.0.0.1:1"
-os.environ["MILVUS_LITE_PATH"] = f"{_database_file.name}.milvus.db"
-os.environ["RERANKER_ENABLED"] = "false"
+os.environ["MILVUS_URI"] = "http://127.0.0.1:1"
+os.environ["MILVUS_TOKEN"] = ""
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402

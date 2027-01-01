@@ -4,7 +4,6 @@ import hashlib
 import logging
 import re
 import threading
-from pathlib import Path
 from typing import Any
 
 import httpx
@@ -41,23 +40,20 @@ def split_knowledge_chunks(text: str, *, max_chars: int = 500, overlap: int = 70
 
 
 class LocalRAGStore:
-    """Ollama BGE-M3 embeddings with a persistent local Milvus Lite index."""
+    """Ollama BGE-M3 embeddings with a persistent standalone Milvus collection."""
 
     def __init__(self) -> None:
         config = rag_config()
         self.ollama_base_url = str(config["ollama_base_url"])
         self.embedding_model = str(config["embedding_model"])
         self.uri = str(config["milvus_uri"])
+        self.token = str(config["milvus_token"])
         self.collection_name = str(config["milvus_collection"])
         self.min_similarity = float(config["min_similarity"])
-        self.reranker_enabled = bool(config["reranker_enabled"])
-        self.reranker_model = str(config["reranker_model"])
-        self.reranker_cache_dir = str(config["reranker_cache_dir"])
         self._client: Any = None
         self._dimension: int | None = None
         self._fingerprint: str | None = None
         self._loaded = False
-        self._reranker: Any = None
         self._lock = threading.RLock()
 
     def _embed(self, texts: list[str]) -> list[list[float]]:
@@ -71,7 +67,11 @@ class LocalRAGStore:
         if not isinstance(embeddings, list) or len(embeddings) != len(texts):
             raise RuntimeError("Ollama returned an unexpected embedding count")
         vectors = [[float(value) for value in vector] for vector in embeddings]
-        if not vectors or not vectors[0] or any(len(vector) != len(vectors[0]) for vector in vectors):
+        if (
+            not vectors
+            or not vectors[0]
+            or any(len(vector) != len(vectors[0]) for vector in vectors)
+        ):
             raise RuntimeError("Ollama returned empty or inconsistent embedding dimensions")
         return vectors
 
@@ -79,12 +79,7 @@ class LocalRAGStore:
         from pymilvus import DataType, MilvusClient
 
         if self._client is None:
-            uri_path = Path(self.uri).expanduser()
-            if not uri_path.is_absolute():
-                uri_path = Path.cwd() / uri_path
-            uri_path.parent.mkdir(parents=True, exist_ok=True)
-            self.uri = str(uri_path.resolve())
-            self._client = MilvusClient(uri=self.uri)
+            self._client = MilvusClient(uri=self.uri, token=self.token or None)
         if self._dimension is not None and self._dimension != dimension:
             if self._client.has_collection(self.collection_name):
                 self._client.drop_collection(self.collection_name)
@@ -125,7 +120,9 @@ class LocalRAGStore:
             for chunk_index, chunk in enumerate(split_knowledge_chunks(entry.content))
         ]
         fingerprint = hashlib.sha256(
-            "\n".join(f"{entry.id}:{chunk_index}:{text}" for entry, chunk_index, text in documents).encode("utf-8")
+            "\n".join(
+                f"{entry.id}:{chunk_index}:{text}" for entry, chunk_index, text in documents
+            ).encode("utf-8")
         ).hexdigest()
         if not documents:
             client = self._milvus(1024)
@@ -167,11 +164,13 @@ class LocalRAGStore:
                 "collection": self.collection_name,
                 "indexed_entries": len([entry for entry in entries if entry.enabled]),
                 "dimensions": self._dimension,
-                "vector_store": "milvus-lite",
+                "vector_store": "milvus",
                 "model": self.embedding_model,
             }
 
-    def search(self, query: str, entries: list[KnowledgeEntry], limit: int = 8) -> list[tuple[int, float]]:
+    def search(
+        self, query: str, entries: list[KnowledgeEntry], limit: int = 8
+    ) -> list[tuple[int, float]]:
         if not entries:
             return []
         with self._lock:
@@ -193,27 +192,6 @@ class LocalRAGStore:
                     best_by_entry[entry_id] = max(best_by_entry.get(entry_id, -1.0), score)
             return sorted(best_by_entry.items(), key=lambda item: item[1], reverse=True)[:limit]
 
-    def rerank(self, query: str, candidates: list[tuple[int, str]]) -> list[tuple[int, float]]:
-        if not self.reranker_enabled or not candidates:
-            return []
-        with self._lock:
-            if self._reranker is None:
-                from fastembed.rerank.cross_encoder import TextCrossEncoder
-
-                cache_dir = str(Path(self.reranker_cache_dir).expanduser())
-                self._reranker = TextCrossEncoder(
-                    model_name=self.reranker_model,
-                    cache_dir=cache_dir,
-                    threads=4,
-                )
-            scores = list(self._reranker.rerank(query, [text for _, text in candidates]))
-            if len(scores) != len(candidates):
-                raise RuntimeError("BGE reranker returned an unexpected score count")
-            return [
-                (entry_id, float(score))
-                for (entry_id, _), score in zip(candidates, scores, strict=True)
-            ]
-
     def invalidate(self) -> None:
         with self._lock:
             self._fingerprint = None
@@ -232,28 +210,38 @@ class LocalRAGStore:
         except Exception:
             logger.debug("Ollama health check failed", exc_info=True)
         with self._lock:
-            milvus_status = "not_initialized"
+            milvus_status = "unavailable"
+            status_client = self._client
+            temporary_client = False
             try:
-                if self._client is not None:
+                if status_client is None:
+                    from pymilvus import MilvusClient
+
+                    status_client = MilvusClient(uri=self.uri, token=self.token or None)
+                    temporary_client = True
+                if status_client is not None:
                     milvus_status = (
-                        "ready" if self._client.has_collection(self.collection_name) else "empty"
+                        "ready" if status_client.has_collection(self.collection_name) else "empty"
                     )
-                elif Path(self.uri).expanduser().exists():
-                    milvus_status = "persisted"
             except Exception:
-                milvus_status = "unavailable"
+                logger.debug("Milvus health check failed uri=%s", self.uri, exc_info=True)
+            finally:
+                if temporary_client and status_client is not None:
+                    try:
+                        status_client.close()
+                    except Exception:
+                        logger.debug("Temporary Milvus client close failed", exc_info=True)
         return {
             "provider": "ollama",
             "model": self.embedding_model,
             "model_available": model_available,
             "ollama_status": ollama_status,
-            "vector_store": "milvus-lite",
+            "vector_store": "milvus",
             "collection": self.collection_name,
             "milvus_status": milvus_status,
-            "reranker_enabled": self.reranker_enabled,
-            "reranker_model": self.reranker_model if self.reranker_enabled else None,
-            "reranker_status": "loaded" if self._reranker is not None else "configured" if self.reranker_enabled else "disabled",
-            "ready": ollama_status == "ready" and model_available and milvus_status in {"ready", "persisted"},
+            "ready": ollama_status == "ready"
+            and model_available
+            and milvus_status == "ready",
         }
 
 
